@@ -1,0 +1,58 @@
+server:
+  listen: ":8080"
+  read_timeout: 30s
+  write_timeout: 300s
+  idle_timeout: 60s
+  shutdown_timeout: 10s
+
+auth:
+  keys:
+    - id: app-a
+      value: "${GW_KEY_APP_A}"
+      allow_models: ["gpt-4o"]
+
+models:
+  - alias: gpt-4o
+    endpoint_families: ["chat_completions"]
+    allowed_deployments: ["azure-eastus-gpt4o", "azure-westus-gpt4o"]
+    routing:
+      strategy: weighted_round_robin
+      sticky_header: "X-Session-ID"
+      fallback_to_body_hash: true
+      session_ttl: 30m
+
+deployments:
+  - id: azure-eastus-gpt4o
+    provider: azure_openai
+    base_url: "https://eastus.openai.azure.com/openai/v1/"
+    upstream_model: "gpt-4o-prod"
+    api_key: "${AZURE_OPENAI_KEY_EASTUS}"
+    weight: 3
+    capabilities: ["chat_completions", "streaming"]
+    cooldown: 60s
+    max_fails: 5
+    timeout: 120s
+
+  - id: azure-westus-gpt4o
+    provider: azure_openai
+    base_url: "https://westus.openai.azure.com/openai/v1/"
+    upstream_model: "gpt-4o-prod"
+    api_key: "${AZURE_OPENAI_KEY_WESTUS}"
+    weight: 2
+    capabilities: ["chat_completions", "streaming"]
+    cooldown: 60s
+    max_fails: 5
+    timeout: 120s
+
+observability:
+  log_level: info
+  metrics_enabled: true
+  metrics_path: /metrics
+  request_id_header: X-Request-ID
+
+body:
+  max_size: 10MB
+
+retry:
+  max_attempts: 3
+  retry_statuses: [429, 500, 502, 503, 504]
