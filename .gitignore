@@ -1,0 +1,39 @@
+# OS files
+.DS_Store
+
+# Editor / IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Logs
+*.log
+logs/
+
+# Local environment files
+.env
+.env.local
+.env.*.local
+
+# Go build artifacts
+bin/
+dist/
+build/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Go test / coverage artifacts
+coverage.out
+coverage.html
+cover.out
+
+# Temporary files
+tmp/
+temp/
+
