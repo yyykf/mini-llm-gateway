@@ -220,3 +220,78 @@ func TestIntegration_LiveStreaming(t *testing.T) {
 		t.Fatalf("流式响应缺少 [DONE]: %s", streamBody)
 	}
 }
+
+func TestIntegration_LiveReasoningTokensReflectEffort(t *testing.T) {
+	cfg := loadLiveIntegrationConfig(t)
+	handler := setupLiveDownstreamHandler(t, cfg)
+
+	prompt := "一个袋子里有 8 个红球、5 个蓝球、3 个绿球。不放回连续抽两次，至少抽到一个蓝球的概率是多少？只给最终分数和一句话结论。"
+
+	noEffortBody := fmt.Sprintf(`{
+		"model": %q,
+		"messages": [{"role":"user","content":%q}]
+	}`, cfg.model, prompt)
+
+	highEffortBody := fmt.Sprintf(`{
+		"model": %q,
+		"reasoning_effort": "high",
+		"messages": [{"role":"user","content":%q}]
+	}`, cfg.model, prompt)
+
+	noEffortResp := doRequest(t, handler, noEffortBody, "Bearer test-key", map[string]string{
+		"X-Request-ID": "integration-reasoning-no-effort",
+	})
+	if noEffortResp.Code != http.StatusOK {
+		t.Fatalf("no-effort status = %d, want 200. body: %s", noEffortResp.Code, noEffortResp.Body.String())
+	}
+
+	highEffortResp := doRequest(t, handler, highEffortBody, "Bearer test-key", map[string]string{
+		"X-Request-ID": "integration-reasoning-high-effort",
+	})
+	if highEffortResp.Code != http.StatusOK {
+		t.Fatalf("high-effort status = %d, want 200. body: %s", highEffortResp.Code, highEffortResp.Body.String())
+	}
+
+	type reasoningUsageResponse struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+		Usage struct {
+			CompletionTokens        int `json:"completion_tokens"`
+			CompletionTokensDetails struct {
+				ReasoningTokens int `json:"reasoning_tokens"`
+			} `json:"completion_tokens_details"`
+		} `json:"usage"`
+	}
+
+	var noEffort reasoningUsageResponse
+	if err := json.Unmarshal(noEffortResp.Body.Bytes(), &noEffort); err != nil {
+		t.Fatalf("解析 no-effort 响应失败: %v, body: %s", err, noEffortResp.Body.String())
+	}
+
+	var highEffort reasoningUsageResponse
+	if err := json.Unmarshal(highEffortResp.Body.Bytes(), &highEffort); err != nil {
+		t.Fatalf("解析 high-effort 响应失败: %v, body: %s", err, highEffortResp.Body.String())
+	}
+
+	t.Logf("no-effort reasoning_tokens=%d completion_tokens=%d content=%q",
+		noEffort.Usage.CompletionTokensDetails.ReasoningTokens,
+		noEffort.Usage.CompletionTokens,
+		noEffort.Choices[0].Message.Content,
+	)
+	t.Logf("high-effort reasoning_tokens=%d completion_tokens=%d content=%q",
+		highEffort.Usage.CompletionTokensDetails.ReasoningTokens,
+		highEffort.Usage.CompletionTokens,
+		highEffort.Choices[0].Message.Content,
+	)
+
+	if highEffort.Usage.CompletionTokensDetails.ReasoningTokens <= noEffort.Usage.CompletionTokensDetails.ReasoningTokens {
+		t.Fatalf(
+			"expected high effort to increase reasoning_tokens, got no-effort=%d high-effort=%d",
+			noEffort.Usage.CompletionTokensDetails.ReasoningTokens,
+			highEffort.Usage.CompletionTokensDetails.ReasoningTokens,
+		)
+	}
+}

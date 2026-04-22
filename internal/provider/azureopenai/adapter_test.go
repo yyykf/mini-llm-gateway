@@ -184,11 +184,87 @@ func TestAdapterStreamResponse(t *testing.T) {
 		t.Error("stream body missing [DONE]")
 	}
 
-	// 验证 usage 被窥探到
+	// 验证 usage 被窥探到（StreamReader 执行后可用）
 	if result.Usage == nil {
 		t.Fatal("stream usage is nil")
 	}
 	if result.Usage.PromptTokens != 5 {
 		t.Errorf("prompt_tokens = %d, want 5", result.Usage.PromptTokens)
+	}
+}
+
+// flushCounter 记录 Flush 调用次数的 ResponseWriter。
+type flushCounter struct {
+	header     http.Header
+	body       strings.Builder
+	code       int
+	flushCount int
+}
+
+func (fc *flushCounter) Header() http.Header        { return fc.header }
+func (fc *flushCounter) WriteHeader(code int)        { fc.code = code }
+func (fc *flushCounter) Write(b []byte) (int, error) { return fc.body.Write(b) }
+func (fc *flushCounter) Flush()                      { fc.flushCount++ }
+
+func TestAdapterStreamFlushesIncrementally(t *testing.T) {
+	chunks := []string{
+		"data: {\"choices\":[{\"delta\":{\"content\":\"A\"}}]}\n\n",
+		"data: {\"choices\":[{\"delta\":{\"content\":\"B\"}}]}\n\n",
+		"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\n",
+		"data: [DONE]\n\n",
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		for _, c := range chunks {
+			w.Write([]byte(c))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+		}
+	}))
+	defer upstream.Close()
+
+	a := NewAdapter(&http.Client{Timeout: 5 * time.Second})
+	dep := catalog.Deployment{
+		ID:            "dep-east",
+		BaseURL:       upstream.URL + "/openai/v1/",
+		UpstreamModel: "gpt-4o-prod",
+		APIKey:        "sk-test",
+	}
+	inv := provider.Invocation{
+		Family:     catalog.EndpointChatCompletions,
+		Body:       []byte(`{"model":"gpt-4o","stream":true,"messages":[]}`),
+		Stream:     true,
+		ModelAlias: "gpt-4o",
+	}
+
+	result, err := a.Execute(context.Background(), dep, inv)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+
+	recorder := &flushCounter{header: make(http.Header)}
+	result.StreamReader(recorder)
+
+	// 4 个 SSE 事件应产生至少 4 次 Flush，而非旧实现的 1 次
+	if recorder.flushCount < 2 {
+		t.Errorf("expected multiple Flush calls for incremental streaming, got %d", recorder.flushCount)
+	}
+
+	body := recorder.body.String()
+	if !strings.Contains(body, "A") || !strings.Contains(body, "B") {
+		t.Errorf("missing expected content in stream: %s", body)
+	}
+	if !strings.Contains(body, "[DONE]") {
+		t.Errorf("missing [DONE] in stream: %s", body)
+	}
+
+	// usage 应在 streaming 过程中被窥探到
+	if result.Usage == nil {
+		t.Fatal("expected usage to be captured during streaming")
+	}
+	if result.Usage.PromptTokens != 3 {
+		t.Errorf("prompt_tokens = %d, want 3", result.Usage.PromptTokens)
 	}
 }

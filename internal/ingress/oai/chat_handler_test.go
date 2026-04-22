@@ -16,11 +16,14 @@ import (
 	"github.com/code4j-org/llm-gateway/internal/routing"
 	"github.com/code4j-org/llm-gateway/internal/session"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 type testEnv struct {
 	handler  http.Handler
 	upstream *httptest.Server
+	metrics  *observe.Metrics
+	store    *session.Store
 }
 
 func setupTestEnv(t *testing.T, upstreamHandler http.HandlerFunc) *testEnv {
@@ -81,7 +84,7 @@ func setupTestEnv(t *testing.T, upstreamHandler http.HandlerFunc) *testEnv {
 	h = observe.RecoverMiddleware()(h)
 	h = observe.RequestIDMiddleware("X-Request-ID")(h)
 
-	return &testEnv{handler: h, upstream: upstream}
+	return &testEnv{handler: h, upstream: upstream, metrics: metrics, store: store}
 }
 
 func doRequest(t *testing.T, handler http.Handler, body, authHeader string, headers map[string]string) *httptest.ResponseRecorder {
@@ -295,6 +298,278 @@ func TestE2E_UnsupportedContentType(t *testing.T) {
 	if w.Code != http.StatusUnsupportedMediaType {
 		t.Errorf("status = %d, want 415", w.Code)
 	}
+}
+
+func TestE2E_TransportErrorTriggersCooldown(t *testing.T) {
+	// 构造一个立即断开连接的上游，模拟网络错误
+	badUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Fatal("server doesn't support hijacking")
+		}
+		conn, _, _ := hj.Hijack()
+		conn.Close()
+	}))
+	defer badUpstream.Close()
+
+	validator := auth.NewKeyValidator([]auth.Key{
+		{ID: "app-a", Value: "test-key", AllowedModels: map[string]struct{}{"gpt-4o": {}}},
+	})
+	reg := catalog.NewRegistry(
+		[]catalog.Model{{
+			Alias: "gpt-4o", EndpointFamilies: []catalog.EndpointFamily{catalog.EndpointChatCompletions},
+			AllowedDeployments: []string{"dep-bad"},
+			Routing:            catalog.RoutingPolicy{Strategy: "weighted_round_robin"},
+		}},
+		[]catalog.Deployment{{
+			ID: "dep-bad", Provider: catalog.ProviderAzureOpenAI,
+			BaseURL: badUpstream.URL + "/openai/v1/", UpstreamModel: "gpt-4o-prod",
+			APIKey: "sk-test", Weight: 1, Cooldown: 60 * time.Second, Timeout: 1 * time.Second,
+		}},
+	)
+
+	store := session.NewStore()
+	ct := routing.NewCooldownTracker()
+	sel := routing.NewSelector(store, ct)
+	adapter := azureopenai.NewAdapter(&http.Client{Timeout: 2 * time.Second})
+
+	h := &ChatHandler{
+		Validator: validator, Registry: reg, Selector: sel, Sessions: store,
+		Adapter: adapter, MaxBodySize: 10 * 1024 * 1024,
+		RetryConfig: RetrySettings{MaxAttempts: 2, RetryStatuses: []int{429, 500, 502, 503, 504}},
+	}
+	var handler http.Handler = h
+	handler = observe.RequestIDMiddleware("X-Request-ID")(handler)
+
+	// 请求必然失败（唯一 deployment 网络不通）
+	w := doRequest(t, handler, `{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`, "Bearer test-key", nil)
+
+	// 请求会失败（502），这没关系——关键断言：dep-bad 应进入冷却
+	if w.Code == http.StatusOK {
+		t.Fatal("expected request to fail against bad upstream")
+	}
+
+	if !ct.IsCooling("dep-bad") {
+		t.Error("expected dep-bad to be in cooldown after transport error, but it is not")
+	}
+}
+
+func TestE2E_SessionBindUpdatesSessionsActive(t *testing.T) {
+	env := setupTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"id": "chatcmpl-123", "object": "chat.completion",
+			"choices": []interface{}{},
+			"usage":   map[string]int{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+		})
+	})
+
+	getGaugeValue := func() float64 {
+		return testutil.ToFloat64(env.metrics.SessionsActive)
+	}
+
+	before := getGaugeValue()
+	if before != 0 {
+		t.Fatalf("初始 SessionsActive = %v, want 0", before)
+	}
+
+	// 发送带 session ID 的请求 -> 新绑定 -> gauge 应增加
+	w := doRequest(t, env.handler,
+		`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`,
+		"Bearer test-key",
+		map[string]string{"X-Session-ID": "sess-active-1"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if v := getGaugeValue(); v != 1 {
+		t.Errorf("首次绑定后 SessionsActive = %v, want 1", v)
+	}
+
+	// 不同 session -> gauge 应再增加
+	w = doRequest(t, env.handler,
+		`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`,
+		"Bearer test-key",
+		map[string]string{"X-Session-ID": "sess-active-2"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if v := getGaugeValue(); v != 2 {
+		t.Errorf("第二次绑定后 SessionsActive = %v, want 2", v)
+	}
+
+	// 同 session 续期 -> gauge 不应再增加
+	w = doRequest(t, env.handler,
+		`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`,
+		"Bearer test-key",
+		map[string]string{"X-Session-ID": "sess-active-1"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if v := getGaugeValue(); v != 2 {
+		t.Errorf("续期后 SessionsActive = %v, want 2", v)
+	}
+}
+
+func TestE2E_FallbackToBodyHashEnablesStickyWithoutHeader(t *testing.T) {
+	// 记录每次命中的 deployment
+	var hitDeployments []string
+	env := setupTestEnvWithFallbackHash(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"id": "chatcmpl-123", "object": "chat.completion",
+			"choices": []interface{}{},
+			"usage":   map[string]int{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+		})
+	}, &hitDeployments)
+
+	body := `{"model":"gpt-4o","messages":[{"role":"user","content":"same body"}]}`
+
+	// 不传 X-Session-ID，但 fallback_to_body_hash=true
+	// 连续 5 次相同 body -> 应始终命中同一个 deployment（粘性）
+	for i := 0; i < 5; i++ {
+		w := doRequest(t, env.handler, body, "Bearer test-key", nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("request %d: status = %d, body: %s", i, w.Code, w.Body.String())
+		}
+	}
+
+	if len(hitDeployments) != 5 {
+		t.Fatalf("expected 5 upstream calls, got %d", len(hitDeployments))
+	}
+
+	// 所有请求应命中同一 deployment
+	first := hitDeployments[0]
+	for i, d := range hitDeployments {
+		if d != first {
+			t.Errorf("request %d hit %q, want %q (sticky via body hash)", i, d, first)
+		}
+	}
+}
+
+func TestE2E_FallbackToBodyHashDifferentBodyDifferentHash(t *testing.T) {
+	env := setupTestEnvWithFallbackHash(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"id": "chatcmpl-123", "object": "chat.completion",
+			"choices": []interface{}{},
+			"usage":   map[string]int{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+		})
+	}, nil)
+
+	// 不同 body 应生成不同的 session hash，不保证粘到同一 deployment
+	body1 := `{"model":"gpt-4o","messages":[{"role":"user","content":"hello"}]}`
+	body2 := `{"model":"gpt-4o","messages":[{"role":"user","content":"world"}]}`
+
+	w1 := doRequest(t, env.handler, body1, "Bearer test-key", nil)
+	if w1.Code != http.StatusOK {
+		t.Fatalf("body1: status = %d", w1.Code)
+	}
+
+	w2 := doRequest(t, env.handler, body2, "Bearer test-key", nil)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("body2: status = %d", w2.Code)
+	}
+
+	// 只要能正常工作即可 — 关键是 body hash 不同不会出错
+}
+
+func TestE2E_FallbackToBodyHashDisabledNoSticky(t *testing.T) {
+	// 当 FallbackToBodyHash=false 且无 X-Session-ID 时，不应产生粘性
+	env := setupTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"id": "chatcmpl-123", "object": "chat.completion",
+			"choices": []interface{}{},
+			"usage":   map[string]int{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+		})
+	})
+
+	body := `{"model":"gpt-4o","messages":[{"role":"user","content":"same body"}]}`
+
+	// 无 session header，FallbackToBodyHash 默认 false -> 不应绑定 session
+	for i := 0; i < 3; i++ {
+		w := doRequest(t, env.handler, body, "Bearer test-key", nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("request %d: status = %d", i, w.Code)
+		}
+	}
+
+	// session store 应该没有任何绑定
+	if n := env.store.ActiveCount(); n != 0 {
+		t.Errorf("SessionsActive = %d, want 0 when fallback disabled and no header", n)
+	}
+}
+
+// setupTestEnvWithFallbackHash 创建启用 FallbackToBodyHash 的测试环境。
+func setupTestEnvWithFallbackHash(t *testing.T, upstreamHandler http.HandlerFunc, hitDeployments *[]string) *testEnv {
+	t.Helper()
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hitDeployments != nil {
+			// 通过上游 model 字段识别哪个 deployment 被命中
+			body, _ := io.ReadAll(r.Body)
+			var req map[string]interface{}
+			json.Unmarshal(body, &req)
+			model, _ := req["model"].(string)
+			*hitDeployments = append(*hitDeployments, model)
+		}
+		upstreamHandler(w, r)
+	}))
+	t.Cleanup(upstream.Close)
+
+	validator := auth.NewKeyValidator([]auth.Key{
+		{ID: "app-a", Value: "test-key", AllowedModels: map[string]struct{}{"gpt-4o": {}}},
+	})
+
+	models := []catalog.Model{
+		{
+			Alias:              "gpt-4o",
+			EndpointFamilies:   []catalog.EndpointFamily{catalog.EndpointChatCompletions},
+			AllowedDeployments: []string{"dep-1", "dep-2"},
+			Routing: catalog.RoutingPolicy{
+				Strategy:           "weighted_round_robin",
+				StickyHeader:       "X-Session-ID",
+				FallbackToBodyHash: true,
+				SessionTTL:         30 * time.Minute,
+			},
+		},
+	}
+	deployments := []catalog.Deployment{
+		{
+			ID: "dep-1", Provider: catalog.ProviderAzureOpenAI,
+			BaseURL: upstream.URL + "/openai/v1/", UpstreamModel: "dep-1-model",
+			APIKey: "sk-test", Weight: 1, Cooldown: 60 * time.Second, Timeout: 10 * time.Second,
+		},
+		{
+			ID: "dep-2", Provider: catalog.ProviderAzureOpenAI,
+			BaseURL: upstream.URL + "/openai/v1/", UpstreamModel: "dep-2-model",
+			APIKey: "sk-test", Weight: 1, Cooldown: 60 * time.Second, Timeout: 10 * time.Second,
+		},
+	}
+
+	reg := catalog.NewRegistry(models, deployments)
+	store := session.NewStore()
+	ct := routing.NewCooldownTracker()
+	sel := routing.NewSelector(store, ct)
+	adapter := azureopenai.NewAdapter(&http.Client{Timeout: 5 * time.Second})
+	metrics := observe.NewMetrics(prometheus.NewRegistry())
+
+	chatHandler := &ChatHandler{
+		Validator:   validator,
+		Registry:    reg,
+		Selector:    sel,
+		Sessions:    store,
+		Adapter:     adapter,
+		Metrics:     metrics,
+		MaxBodySize: 10 * 1024 * 1024,
+		RetryConfig: RetrySettings{MaxAttempts: 3, RetryStatuses: []int{429, 500, 502, 503, 504}},
+	}
+
+	var h http.Handler = chatHandler
+	h = observe.RecoverMiddleware()(h)
+	h = observe.RequestIDMiddleware("X-Request-ID")(h)
+
+	return &testEnv{handler: h, upstream: upstream, metrics: metrics, store: store}
 }
 
 func TestE2E_RequestIDInResponse(t *testing.T) {

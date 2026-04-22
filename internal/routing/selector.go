@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"time"
 
 	"github.com/code4j-org/llm-gateway/internal/catalog"
 	"github.com/code4j-org/llm-gateway/internal/session"
@@ -51,9 +52,10 @@ func (s *Selector) Select(_ context.Context, req SelectRequest, candidates []cat
 	return &SelectedTarget{Deployment: selected}, nil
 }
 
-// ReportFailure 上报失败，触发冷却。
-func (s *Selector) ReportFailure(_ context.Context, target SelectedTarget, statusCode int) {
-	s.cooldown.MarkCooling(target.Deployment.ID, target.Deployment.Cooldown)
+// ReportFailure 上报失败，触发冷却。retryAfter 来自上游 Retry-After header，
+// 实际冷却取 max(config cooldown, retryAfter)。
+func (s *Selector) ReportFailure(_ context.Context, target SelectedTarget, statusCode int, retryAfter time.Duration) {
+	s.cooldown.MarkCoolingWithRetryAfter(target.Deployment.ID, target.Deployment.Cooldown, retryAfter)
 }
 
 func isExcluded(id string, excludes []string) bool {

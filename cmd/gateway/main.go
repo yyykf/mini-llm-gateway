@@ -11,34 +11,40 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/code4j-org/llm-gateway/internal/app"
+	"github.com/code4j-org/llm-gateway/internal/config"
 )
 
 func main() {
 	configPath := flag.String("config", "configs/config.yaml", "配置文件路径")
-	listenAddr := flag.String("listen", ":8080", "监听地址")
 	flag.Parse()
-
-	_ = configPath // Task 2 接入配置加载
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"status":"ok"}`))
-	})
-
-	srv := &http.Server{
-		Handler:      mux,
-		ReadTimeout:  30 * time.Second,
-		WriteTimeout: 300 * time.Second,
-		IdleTimeout:  60 * time.Second,
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		slog.Error("加载配置失败", "path", *configPath, "error", err)
+		os.Exit(1)
 	}
 
-	ln, err := net.Listen("tcp", *listenAddr)
+	handler, res, err := app.Build(cfg)
 	if err != nil {
-		slog.Error("监听失败", "addr", *listenAddr, "error", err)
+		slog.Error("构建服务失败", "error", err)
+		os.Exit(1)
+	}
+
+	srv := &http.Server{
+		Handler:      handler,
+		ReadTimeout:  cfg.Server.ReadTimeout,
+		WriteTimeout: cfg.Server.WriteTimeout,
+		IdleTimeout:  cfg.Server.IdleTimeout,
+	}
+
+	ln, err := net.Listen("tcp", cfg.Server.Listen)
+	if err != nil {
+		slog.Error("监听失败", "addr", cfg.Server.Listen, "error", err)
 		os.Exit(1)
 	}
 	slog.Info("网关已启动", "addr", ln.Addr().String())
@@ -46,6 +52,9 @@ func main() {
 	// graceful shutdown
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	// 定期清理过期 session 并同步指标
+	app.StartCleanupLoop(ctx, res.Store, res.Metrics, 30*time.Second)
 
 	go func() {
 		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
@@ -57,7 +66,11 @@ func main() {
 	<-ctx.Done()
 	slog.Info("收到关闭信号，开始优雅退出...")
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	shutdownTimeout := cfg.Server.ShutdownTimeout
+	if shutdownTimeout == 0 {
+		shutdownTimeout = 10 * time.Second
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {
@@ -65,5 +78,5 @@ func main() {
 		os.Exit(1)
 	}
 	slog.Info("网关已退出")
-	fmt.Println() // 美化终端输出
+	fmt.Println()
 }

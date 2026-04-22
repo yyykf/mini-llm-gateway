@@ -25,14 +25,24 @@ func storeKey(sessionID, modelAlias string) string {
 	return sessionID + "|" + modelAlias
 }
 
-// Bind 绑定 session 到指定 deployment。
-func (s *Store) Bind(sessionID, modelAlias, deploymentID string, ttl time.Duration) {
+// Bind 绑定 session 到指定 deployment。返回是否为新绑定。
+func (s *Store) Bind(sessionID, modelAlias, deploymentID string, ttl time.Duration) (isNew bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.entries[storeKey(sessionID, modelAlias)] = entry{
+	key := storeKey(sessionID, modelAlias)
+	_, exists := s.entries[key]
+	s.entries[key] = entry{
 		deploymentID: deploymentID,
 		expiresAt:    time.Now().Add(ttl),
 	}
+	return !exists
+}
+
+// ActiveCount 返回当前活跃 session 数量。
+func (s *Store) ActiveCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.entries)
 }
 
 // Lookup 查找 session 绑定的 deployment。过期则返回 miss。

@@ -45,7 +45,9 @@ func RecoverMiddleware() func(http.Handler) http.Handler {
 						"request_id", GetRequestID(r.Context()),
 						"panic", rec,
 					)
-					http.Error(w, `{"error":{"message":"internal server error","type":"error","code":"internal_error"}}`, http.StatusInternalServerError)
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusInternalServerError)
+					w.Write([]byte(`{"error":{"message":"internal server error","type":"error","code":"internal_error"}}`))
 				}
 			}()
 			next.ServeHTTP(w, r)

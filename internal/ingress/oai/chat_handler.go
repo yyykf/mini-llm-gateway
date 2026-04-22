@@ -2,6 +2,8 @@ package oai
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -94,8 +96,11 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 6. 提取 session ID
+	// 6. 提取 session ID（优先 header，fallback body hash）
 	sessionID := r.Header.Get(model.Routing.StickyHeader)
+	if sessionID == "" && model.Routing.FallbackToBodyHash {
+		sessionID = bodyHash(parsed.RawBody)
+	}
 
 	// 7. 路由选择 + 重试
 	var excludeIDs []string
@@ -134,6 +139,8 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"attempt", attempt,
 				"error", execErr,
 			)
+			// 网络/传输错误也需要触发冷却，避免后续请求反复命中故障节点
+			h.Selector.ReportFailure(ctx, *target, 0, 0)
 			excludeIDs = append(excludeIDs, target.Deployment.ID)
 			continue
 		}
@@ -147,13 +154,9 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"attempt", attempt,
 			)
 
-			// 触发冷却
+			// 触发冷却，取 max(config, retry-after)
 			retryAfterDur := time.Duration(result.RetryAfter) * time.Second
-			h.Selector.ReportFailure(ctx, *target, result.StatusCode)
-			if retryAfterDur > 0 {
-				// 用 max(config, retry-after) 覆盖
-				_ = retryAfterDur
-			}
+			h.Selector.ReportFailure(ctx, *target, result.StatusCode, retryAfterDur)
 
 			if h.Metrics != nil {
 				reason := "status_" + strconv.Itoa(result.StatusCode)
@@ -169,7 +172,10 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		// 绑定 session
 		if sessionID != "" && result.StatusCode == http.StatusOK {
-			h.Sessions.Bind(sessionID, parsed.Model, target.Deployment.ID, model.Routing.SessionTTL)
+			isNew := h.Sessions.Bind(sessionID, parsed.Model, target.Deployment.ID, model.Routing.SessionTTL)
+			if isNew && h.Metrics != nil {
+				h.Metrics.SessionsActive.Inc()
+			}
 		}
 		return
 	}
@@ -189,7 +195,24 @@ func (h *ChatHandler) shouldRetry(statusCode int) bool {
 func (h *ChatHandler) writeResult(w http.ResponseWriter, r *http.Request, result *provider.Result, caller *auth.Caller, parsed *ParsedRequest, target *routing.SelectedTarget, start time.Time) {
 	requestID := observe.GetRequestID(r.Context())
 
-	// 记录指标
+	// 写响应 header
+	for k, vs := range result.Header {
+		for _, v := range vs {
+			w.Header().Add(k, v)
+		}
+	}
+
+	// 写响应 body（流式时先 stream，usage 在 StreamReader 执行后才可用）
+	if result.Stream && result.StreamReader != nil {
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.WriteHeader(result.StatusCode)
+		result.StreamReader(w)
+	} else {
+		w.WriteHeader(result.StatusCode)
+		w.Write(result.Body)
+	}
+
+	// 记录指标（放在 stream 之后，确保 usage 已被窥探到）
 	if h.Metrics != nil {
 		status := strconv.Itoa(result.StatusCode)
 		h.Metrics.RequestsTotal.WithLabelValues(parsed.Model, caller.KeyID, status).Inc()
@@ -211,24 +234,14 @@ func (h *ChatHandler) writeResult(w http.ResponseWriter, r *http.Request, result
 		"status_code", result.StatusCode,
 		"latency_ms", time.Since(start).Milliseconds(),
 	)
-
-	// 写响应
-	for k, vs := range result.Header {
-		for _, v := range vs {
-			w.Header().Add(k, v)
-		}
-	}
-
-	if result.Stream && result.StreamReader != nil {
-		w.Header().Set("X-Accel-Buffering", "no")
-		w.WriteHeader(result.StatusCode)
-		result.StreamReader(w)
-	} else {
-		w.WriteHeader(result.StatusCode)
-		w.Write(result.Body)
-	}
 }
 
 func isBodyTooLarge(err error) bool {
 	return err != nil && len(err.Error()) > 0 && bytes.Contains([]byte(err.Error()), []byte("body_too_large"))
+}
+
+// bodyHash 对请求体生成 SHA256 摘要前 16 字节的十六进制字符串，用作 fallback session ID。
+func bodyHash(data []byte) string {
+	h := sha256.Sum256(data)
+	return "bh-" + hex.EncodeToString(h[:16])
 }

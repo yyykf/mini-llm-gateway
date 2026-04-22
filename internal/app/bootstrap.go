@@ -5,8 +5,140 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
+
+	"github.com/code4j-org/llm-gateway/internal/auth"
+	"github.com/code4j-org/llm-gateway/internal/catalog"
+	"github.com/code4j-org/llm-gateway/internal/config"
+	"github.com/code4j-org/llm-gateway/internal/ingress/oai"
+	"github.com/code4j-org/llm-gateway/internal/observe"
+	"github.com/code4j-org/llm-gateway/internal/provider/azureopenai"
+	"github.com/code4j-org/llm-gateway/internal/routing"
+	"github.com/code4j-org/llm-gateway/internal/session"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
+
+// Resources 持有 Build 创建的共享资源，供外部启动后台任务使用。
+type Resources struct {
+	Store   *session.Store
+	Metrics *observe.Metrics
+}
+
+// Build 从配置构建完整的 HTTP handler，包括所有路由和中间件。
+func Build(cfg *config.Config) (http.Handler, *Resources, error) {
+	// 1. Auth
+	keys := make([]auth.Key, len(cfg.Auth.Keys))
+	for i, k := range cfg.Auth.Keys {
+		allowed := make(map[string]struct{}, len(k.AllowModels))
+		for _, m := range k.AllowModels {
+			allowed[m] = struct{}{}
+		}
+		keys[i] = auth.Key{ID: k.ID, Value: k.Value, AllowedModels: allowed}
+	}
+	validator := auth.NewKeyValidator(keys)
+
+	// 2. Catalog
+	models := make([]catalog.Model, len(cfg.Models))
+	for i, m := range cfg.Models {
+		families := make([]catalog.EndpointFamily, len(m.EndpointFamilies))
+		for j, f := range m.EndpointFamilies {
+			families[j] = catalog.EndpointFamily(f)
+		}
+		models[i] = catalog.Model{
+			Alias:              m.Alias,
+			EndpointFamilies:   families,
+			AllowedDeployments: m.AllowedDeployments,
+			Routing: catalog.RoutingPolicy{
+				Strategy:           m.Routing.Strategy,
+				StickyHeader:       m.Routing.StickyHeader,
+				FallbackToBodyHash: m.Routing.FallbackToBodyHash,
+				SessionTTL:         m.Routing.SessionTTL,
+			},
+		}
+	}
+
+	deployments := make([]catalog.Deployment, len(cfg.Deployments))
+	for i, d := range cfg.Deployments {
+		deployments[i] = catalog.Deployment{
+			ID:            d.ID,
+			Provider:      catalog.ProviderKind(d.Provider),
+			BaseURL:       d.BaseURL,
+			UpstreamModel: d.UpstreamModel,
+			APIKey:        d.APIKey,
+			Weight:        d.Weight,
+			Capabilities:  d.Capabilities,
+			Cooldown:      d.Cooldown,
+			MaxFails:      d.MaxFails,
+			Timeout:       d.Timeout,
+		}
+	}
+
+	registry := catalog.NewRegistry(models, deployments)
+
+	// 3. Routing
+	store := session.NewStore()
+	cooldown := routing.NewCooldownTracker()
+	selector := routing.NewSelector(store, cooldown)
+
+	// 4. Provider adapter
+	adapter := azureopenai.NewAdapter(&http.Client{Timeout: maxTimeout(cfg.Deployments)})
+
+	// 5. Metrics
+	promRegistry := prometheus.NewRegistry()
+	metrics := observe.NewMetrics(promRegistry)
+
+	// 6. Body size
+	maxBody, err := parseBodySize(cfg.Body.MaxSize)
+	if err != nil {
+		return nil, nil, fmt.Errorf("解析 body.max_size: %w", err)
+	}
+
+	// 7. Chat handler
+	chatHandler := &oai.ChatHandler{
+		Validator:   validator,
+		Registry:    registry,
+		Selector:    selector,
+		Sessions:    store,
+		Adapter:     adapter,
+		Metrics:     metrics,
+		MaxBodySize: maxBody,
+		RetryConfig: oai.RetrySettings{
+			MaxAttempts:   cfg.Retry.MaxAttempts,
+			RetryStatuses: cfg.Retry.RetryStatuses,
+		},
+	}
+
+	// 8. 中间件链
+	requestIDHeader := cfg.Observability.RequestIDHeader
+	if requestIDHeader == "" {
+		requestIDHeader = "X-Request-ID"
+	}
+
+	var handler http.Handler = chatHandler
+	handler = observe.RecoverMiddleware()(handler)
+	handler = observe.RequestIDMiddleware(requestIDHeader)(handler)
+
+	// 9. 路由
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"status":"ok"}`))
+	})
+	mux.Handle("POST /v1/chat/completions", handler)
+
+	if cfg.Observability.MetricsEnabled {
+		metricsPath := cfg.Observability.MetricsPath
+		if metricsPath == "" {
+			metricsPath = "/metrics"
+		}
+		mux.Handle("GET "+metricsPath, promhttp.HandlerFor(promRegistry, promhttp.HandlerOpts{}))
+	}
+
+	return mux, &Resources{Store: store, Metrics: metrics}, nil
+}
 
 // StartForTest 启动一个最小 HTTP 服务，用于测试。
 // 返回实际监听地址。ctx 取消时触发 graceful shutdown。
@@ -33,10 +165,73 @@ func StartForTest(ctx context.Context, listenAddr string) (string, error) {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		srv.Shutdown(shutdownCtx)
+		_ = srv.Shutdown(shutdownCtx)
 	}()
 
-	go srv.Serve(ln)
+	go func() { _ = srv.Serve(ln) }()
 
 	return ln.Addr().String(), nil
+}
+
+// parseBodySize 解析 "10MB" 格式的 body 大小。
+func parseBodySize(s string) (int64, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 10 * 1024 * 1024, nil // 默认 10MB
+	}
+
+	s = strings.ToUpper(s)
+	multiplier := int64(1)
+	switch {
+	case strings.HasSuffix(s, "GB"):
+		multiplier = 1024 * 1024 * 1024
+		s = strings.TrimSuffix(s, "GB")
+	case strings.HasSuffix(s, "MB"):
+		multiplier = 1024 * 1024
+		s = strings.TrimSuffix(s, "MB")
+	case strings.HasSuffix(s, "KB"):
+		multiplier = 1024
+		s = strings.TrimSuffix(s, "KB")
+	case strings.HasSuffix(s, "B"):
+		s = strings.TrimSuffix(s, "B")
+	}
+
+	n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("无效的大小值: %q", s)
+	}
+	return n * multiplier, nil
+}
+
+// SyncSessionMetrics 清理过期 session 并将 SessionsActive gauge 刷新为实际活跃数。
+func SyncSessionMetrics(store *session.Store, metrics *observe.Metrics) {
+	store.Cleanup()
+	metrics.SessionsActive.Set(float64(store.ActiveCount()))
+}
+
+// StartCleanupLoop 启动后台 goroutine，定期清理过期 session 并同步 gauge。
+func StartCleanupLoop(ctx context.Context, store *session.Store, metrics *observe.Metrics, interval time.Duration) {
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				SyncSessionMetrics(store, metrics)
+			}
+		}
+	}()
+}
+
+// maxTimeout 从 deployments 中取最大 timeout 作为 HTTP client 的全局 timeout。
+func maxTimeout(deps []config.DeploymentConfig) time.Duration {
+	max := 30 * time.Second
+	for _, d := range deps {
+		if d.Timeout > max {
+			max = d.Timeout
+		}
+	}
+	return max
 }

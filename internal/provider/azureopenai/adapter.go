@@ -1,6 +1,7 @@
 package azureopenai
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -90,27 +91,54 @@ func (a *Adapter) handleNonStream(resp *http.Response, retryAfter int) (*provide
 }
 
 func (a *Adapter) handleStream(resp *http.Response, retryAfter int) (*provider.Result, error) {
-	// 先读取全部流数据，同时窥探 usage
-	body, err := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if err != nil {
-		return nil, fmt.Errorf("读取流式响应: %w", err)
-	}
-
-	usage := peekStreamUsage(body)
-
 	result := &provider.Result{
 		StatusCode: resp.StatusCode,
 		Header:     resp.Header,
 		Stream:     true,
-		Usage:      usage,
 		RetryAfter: retryAfter,
-		StreamReader: func(w http.ResponseWriter) {
-			w.Write(body)
-			if f, ok := w.(http.Flusher); ok {
-				f.Flush()
+	}
+
+	// StreamReader 从 resp.Body 边读边写，每个 SSE 事件后 Flush。
+	// 同时窥探最后一个带 usage 的 chunk，写入 result.Usage。
+	result.StreamReader = func(w http.ResponseWriter) {
+		defer resp.Body.Close()
+		flusher, _ := w.(http.Flusher)
+		scanner := bufio.NewScanner(resp.Body)
+		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+
+		for scanner.Scan() {
+			line := scanner.Text()
+			if _, err := w.Write([]byte(line + "\n")); err != nil {
+				return
 			}
-		},
+
+			// SSE 事件以空行分隔，遇到空行时 Flush
+			if line == "" {
+				if flusher != nil {
+					flusher.Flush()
+				}
+				continue
+			}
+
+			// 窥探 usage
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "data: ") {
+				payload := trimmed[6:]
+				if payload != "[DONE]" {
+					var chunk struct {
+						Usage *provider.Usage `json:"usage"`
+					}
+					if json.Unmarshal([]byte(payload), &chunk) == nil && chunk.Usage != nil {
+						result.Usage = chunk.Usage
+					}
+				}
+			}
+		}
+
+		// 最终 Flush 确保所有数据送达
+		if flusher != nil {
+			flusher.Flush()
+		}
 	}
 
 	return result, nil
@@ -140,27 +168,6 @@ func extractUsageFromBody(body []byte) *provider.Usage {
 	return resp.Usage
 }
 
-// peekStreamUsage 从 SSE 流数据中窥探最后一个带 usage 的 chunk。
-func peekStreamUsage(data []byte) *provider.Usage {
-	var lastUsage *provider.Usage
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "data: ") {
-			continue
-		}
-		payload := line[6:]
-		if payload == "[DONE]" {
-			continue
-		}
-		var chunk struct {
-			Usage *provider.Usage `json:"usage"`
-		}
-		if err := json.Unmarshal([]byte(payload), &chunk); err == nil && chunk.Usage != nil {
-			lastUsage = chunk.Usage
-		}
-	}
-	return lastUsage
-}
 
 func parseRetryAfter(value string) int {
 	if value == "" {

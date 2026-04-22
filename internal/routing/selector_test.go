@@ -132,6 +132,56 @@ func TestSelectorAllCoolingReturnsError(t *testing.T) {
 	}
 }
 
+func TestReportFailureUsesRetryAfter(t *testing.T) {
+	store := session.NewStore()
+	ct := NewCooldownTracker()
+	sel := NewSelector(store, ct)
+
+	dep := catalog.Deployment{
+		ID:       "dep-east",
+		Weight:   1,
+		Cooldown: 10 * time.Millisecond,
+	}
+	target := SelectedTarget{Deployment: dep}
+
+	// retryAfter(50ms) > config cooldown(10ms) -> 应取 50ms
+	sel.ReportFailure(context.Background(), target, 429, 50*time.Millisecond)
+
+	// 15ms 后: config cooldown 已过，但 retryAfter 未过 -> 仍在冷却
+	time.Sleep(15 * time.Millisecond)
+	if !ct.IsCooling("dep-east") {
+		t.Error("expected dep-east still cooling (retry-after 50ms not expired, only 15ms passed)")
+	}
+
+	// 再等 40ms (总 55ms) -> retryAfter 也过了 -> 冷却结束
+	time.Sleep(40 * time.Millisecond)
+	if ct.IsCooling("dep-east") {
+		t.Error("expected cooldown expired after retry-after duration")
+	}
+}
+
+func TestReportFailureConfigLargerThanRetryAfter(t *testing.T) {
+	store := session.NewStore()
+	ct := NewCooldownTracker()
+	sel := NewSelector(store, ct)
+
+	dep := catalog.Deployment{
+		ID:       "dep-east",
+		Weight:   1,
+		Cooldown: 50 * time.Millisecond,
+	}
+	target := SelectedTarget{Deployment: dep}
+
+	// retryAfter(10ms) < config cooldown(50ms) -> 应取 50ms
+	sel.ReportFailure(context.Background(), target, 429, 10*time.Millisecond)
+
+	time.Sleep(15 * time.Millisecond)
+	// 10ms retryAfter 已过，但 config 50ms 未过 -> 仍在冷却
+	if !ct.IsCooling("dep-east") {
+		t.Error("expected dep-east still cooling (config cooldown 50ms not expired)")
+	}
+}
+
 func TestSelectorExcludesDeployment(t *testing.T) {
 	store := session.NewStore()
 	ct := NewCooldownTracker()
