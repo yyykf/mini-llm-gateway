@@ -108,11 +108,13 @@ func testConfig(upstreamURL string) *config.Config {
 func TestBuildHandler_ChatCompletions(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{
+		if err := json.NewEncoder(w).Encode(map[string]interface{}{
 			"id": "chatcmpl-123", "object": "chat.completion",
 			"choices": []interface{}{map[string]interface{}{"message": map[string]string{"role": "assistant", "content": "Hello!"}}},
 			"usage":   map[string]int{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
-		})
+		}); err != nil {
+			t.Fatalf("encode upstream response: %v", err)
+		}
 	}))
 	defer upstream.Close()
 

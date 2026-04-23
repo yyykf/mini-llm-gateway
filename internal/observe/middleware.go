@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"log/slog"
 	"net/http"
+
+	"github.com/code4j-org/llm-gateway/internal/shared/httpx"
 )
 
 type ctxKey string
@@ -45,9 +47,7 @@ func RecoverMiddleware() func(http.Handler) http.Handler {
 						"request_id", GetRequestID(r.Context()),
 						"panic", rec,
 					)
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusInternalServerError)
-					w.Write([]byte(`{"error":{"message":"internal server error","type":"error","code":"internal_error"}}`))
+					httpx.WriteOAIError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 				}
 			}()
 			next.ServeHTTP(w, r)
@@ -57,6 +57,6 @@ func RecoverMiddleware() func(http.Handler) http.Handler {
 
 func generateID() string {
 	b := make([]byte, 16)
-	rand.Read(b)
+	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
 }

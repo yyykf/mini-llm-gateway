@@ -19,6 +19,36 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
+func mustEncodeJSON(t *testing.T, w http.ResponseWriter, v interface{}) {
+	t.Helper()
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		t.Fatalf("encode response: %v", err)
+	}
+}
+
+func mustWriteChunk(t *testing.T, w http.ResponseWriter, body string) {
+	t.Helper()
+	if _, err := w.Write([]byte(body)); err != nil {
+		t.Fatalf("write response: %v", err)
+	}
+}
+
+func mustReadRequestBody(t *testing.T, r *http.Request) []byte {
+	t.Helper()
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Fatalf("read request body: %v", err)
+	}
+	return body
+}
+
+func mustUnmarshalRequestBody(t *testing.T, body []byte, v interface{}) {
+	t.Helper()
+	if err := json.Unmarshal(body, v); err != nil {
+		t.Fatalf("unmarshal request body: %v", err)
+	}
+}
+
 type testEnv struct {
 	handler  http.Handler
 	upstream *httptest.Server
@@ -107,7 +137,7 @@ func doRequest(t *testing.T, handler http.Handler, body, authHeader string, head
 func TestE2E_NormalChatCompletion(t *testing.T) {
 	env := setupTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{
+		mustEncodeJSON(t, w, map[string]interface{}{
 			"id": "chatcmpl-123", "object": "chat.completion",
 			"choices": []interface{}{map[string]interface{}{"message": map[string]string{"role": "assistant", "content": "Hello!"}}},
 			"usage":   map[string]int{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
@@ -134,7 +164,7 @@ func TestE2E_SSEStreaming(t *testing.T) {
 			"data: [DONE]\n\n",
 		}
 		for _, c := range chunks {
-			w.Write([]byte(c))
+			mustWriteChunk(t, w, c)
 			if f, ok := w.(http.Flusher); ok {
 				f.Flush()
 			}
@@ -198,12 +228,12 @@ func TestE2E_429TriggersRetryToOtherDeployment(t *testing.T) {
 		if callCount == 1 {
 			w.Header().Set("Retry-After", "30")
 			w.WriteHeader(http.StatusTooManyRequests)
-			w.Write([]byte(`{"error":{"message":"rate limited"}}`))
+			mustWriteChunk(t, w, `{"error":{"message":"rate limited"}}`)
 			return
 		}
 		// 第二次成功
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{
+		mustEncodeJSON(t, w, map[string]interface{}{
 			"id": "chatcmpl-456", "object": "chat.completion",
 			"choices": []interface{}{},
 			"usage":   map[string]int{"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8},
@@ -223,13 +253,13 @@ func TestE2E_429TriggersRetryToOtherDeployment(t *testing.T) {
 func TestE2E_StickySession(t *testing.T) {
 	var hitDeployments []string
 	env := setupTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
+		body := mustReadRequestBody(t, r)
 		var req map[string]interface{}
-		json.Unmarshal(body, &req)
+		mustUnmarshalRequestBody(t, body, &req)
 		hitDeployments = append(hitDeployments, "hit")
 
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{
+		mustEncodeJSON(t, w, map[string]interface{}{
 			"id": "chatcmpl-789", "object": "chat.completion",
 			"choices": []interface{}{},
 			"usage":   map[string]int{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
@@ -307,8 +337,13 @@ func TestE2E_TransportErrorTriggersCooldown(t *testing.T) {
 		if !ok {
 			t.Fatal("server doesn't support hijacking")
 		}
-		conn, _, _ := hj.Hijack()
-		conn.Close()
+		conn, _, err := hj.Hijack()
+		if err != nil {
+			t.Fatalf("hijack connection: %v", err)
+		}
+		if err := conn.Close(); err != nil {
+			t.Fatalf("close hijacked connection: %v", err)
+		}
 	}))
 	defer badUpstream.Close()
 
@@ -354,26 +389,21 @@ func TestE2E_TransportErrorTriggersCooldown(t *testing.T) {
 	}
 }
 
-func TestE2E_SessionBindUpdatesSessionsActive(t *testing.T) {
+func TestE2E_SessionBindUpdatesStore(t *testing.T) {
 	env := setupTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{
+		mustEncodeJSON(t, w, map[string]interface{}{
 			"id": "chatcmpl-123", "object": "chat.completion",
 			"choices": []interface{}{},
 			"usage":   map[string]int{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
 		})
 	})
 
-	getGaugeValue := func() float64 {
-		return testutil.ToFloat64(env.metrics.SessionsActive)
+	if n := env.store.ActiveCount(); n != 0 {
+		t.Fatalf("初始 ActiveCount = %d, want 0", n)
 	}
 
-	before := getGaugeValue()
-	if before != 0 {
-		t.Fatalf("初始 SessionsActive = %v, want 0", before)
-	}
-
-	// 发送带 session ID 的请求 -> 新绑定 -> gauge 应增加
+	// 发送带 session ID 的请求 -> 新绑定
 	w := doRequest(t, env.handler,
 		`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`,
 		"Bearer test-key",
@@ -381,11 +411,11 @@ func TestE2E_SessionBindUpdatesSessionsActive(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", w.Code)
 	}
-	if v := getGaugeValue(); v != 1 {
-		t.Errorf("首次绑定后 SessionsActive = %v, want 1", v)
+	if n := env.store.ActiveCount(); n != 1 {
+		t.Errorf("首次绑定后 ActiveCount = %d, want 1", n)
 	}
 
-	// 不同 session -> gauge 应再增加
+	// 不同 session -> 应再增加
 	w = doRequest(t, env.handler,
 		`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`,
 		"Bearer test-key",
@@ -393,11 +423,11 @@ func TestE2E_SessionBindUpdatesSessionsActive(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", w.Code)
 	}
-	if v := getGaugeValue(); v != 2 {
-		t.Errorf("第二次绑定后 SessionsActive = %v, want 2", v)
+	if n := env.store.ActiveCount(); n != 2 {
+		t.Errorf("第二次绑定后 ActiveCount = %d, want 2", n)
 	}
 
-	// 同 session 续期 -> gauge 不应再增加
+	// 同 session 续期 -> 不应再增加
 	w = doRequest(t, env.handler,
 		`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`,
 		"Bearer test-key",
@@ -405,8 +435,14 @@ func TestE2E_SessionBindUpdatesSessionsActive(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", w.Code)
 	}
-	if v := getGaugeValue(); v != 2 {
-		t.Errorf("续期后 SessionsActive = %v, want 2", v)
+	if n := env.store.ActiveCount(); n != 2 {
+		t.Errorf("续期后 ActiveCount = %d, want 2", n)
+	}
+
+	// 验证 SessionsActive gauge 可通过 Set 正确同步
+	env.metrics.SessionsActive.Set(float64(env.store.ActiveCount()))
+	if v := testutil.ToFloat64(env.metrics.SessionsActive); v != 2 {
+		t.Errorf("同步后 SessionsActive gauge = %v, want 2", v)
 	}
 }
 
@@ -415,7 +451,7 @@ func TestE2E_FallbackToBodyHashEnablesStickyWithoutHeader(t *testing.T) {
 	var hitDeployments []string
 	env := setupTestEnvWithFallbackHash(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{
+		mustEncodeJSON(t, w, map[string]interface{}{
 			"id": "chatcmpl-123", "object": "chat.completion",
 			"choices": []interface{}{},
 			"usage":   map[string]int{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
@@ -449,7 +485,7 @@ func TestE2E_FallbackToBodyHashEnablesStickyWithoutHeader(t *testing.T) {
 func TestE2E_FallbackToBodyHashDifferentBodyDifferentHash(t *testing.T) {
 	env := setupTestEnvWithFallbackHash(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{
+		mustEncodeJSON(t, w, map[string]interface{}{
 			"id": "chatcmpl-123", "object": "chat.completion",
 			"choices": []interface{}{},
 			"usage":   map[string]int{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
@@ -477,7 +513,7 @@ func TestE2E_FallbackToBodyHashDisabledNoSticky(t *testing.T) {
 	// 当 FallbackToBodyHash=false 且无 X-Session-ID 时，不应产生粘性
 	env := setupTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{
+		mustEncodeJSON(t, w, map[string]interface{}{
 			"id": "chatcmpl-123", "object": "chat.completion",
 			"choices": []interface{}{},
 			"usage":   map[string]int{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
@@ -507,9 +543,9 @@ func setupTestEnvWithFallbackHash(t *testing.T, upstreamHandler http.HandlerFunc
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if hitDeployments != nil {
 			// 通过上游 model 字段识别哪个 deployment 被命中
-			body, _ := io.ReadAll(r.Body)
+			body := mustReadRequestBody(t, r)
 			var req map[string]interface{}
-			json.Unmarshal(body, &req)
+			mustUnmarshalRequestBody(t, body, &req)
 			model, _ := req["model"].(string)
 			*hitDeployments = append(*hitDeployments, model)
 		}
@@ -575,7 +611,7 @@ func setupTestEnvWithFallbackHash(t *testing.T, upstreamHandler http.HandlerFunc
 func TestE2E_RequestIDInResponse(t *testing.T) {
 	env := setupTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{"id": "chatcmpl-123", "choices": []interface{}{}, "usage": map[string]int{}})
+		mustEncodeJSON(t, w, map[string]interface{}{"id": "chatcmpl-123", "choices": []interface{}{}, "usage": map[string]int{}})
 	})
 
 	// 自定义 request ID

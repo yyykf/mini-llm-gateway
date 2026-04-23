@@ -83,8 +83,8 @@ func Build(cfg *config.Config) (http.Handler, *Resources, error) {
 	cooldown := routing.NewCooldownTracker()
 	selector := routing.NewSelector(store, cooldown)
 
-	// 4. Provider adapter
-	adapter := azureopenai.NewAdapter(&http.Client{Timeout: maxTimeout(cfg.Deployments)})
+	// 4. Provider adapter（http.Client 不设全局 Timeout，由每次请求的 context 控制）
+	adapter := azureopenai.NewAdapter(&http.Client{})
 
 	// 5. Metrics
 	promRegistry := prometheus.NewRegistry()
@@ -125,7 +125,7 @@ func Build(cfg *config.Config) (http.Handler, *Resources, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"status":"ok"}`))
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
 	mux.Handle("POST /v1/chat/completions", handler)
 
@@ -146,7 +146,7 @@ func StartForTest(ctx context.Context, listenAddr string) (string, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"status":"ok"}`))
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
 
 	ln, err := net.Listen("tcp", listenAddr)
@@ -225,13 +225,3 @@ func StartCleanupLoop(ctx context.Context, store *session.Store, metrics *observ
 	}()
 }
 
-// maxTimeout 从 deployments 中取最大 timeout 作为 HTTP client 的全局 timeout。
-func maxTimeout(deps []config.DeploymentConfig) time.Duration {
-	max := 30 * time.Second
-	for _, d := range deps {
-		if d.Timeout > max {
-			max = d.Timeout
-		}
-	}
-	return max
-}

@@ -14,6 +14,20 @@ import (
 	"github.com/code4j-org/llm-gateway/internal/provider"
 )
 
+func mustWriteTestResponse(t *testing.T, w http.ResponseWriter, body string) {
+	t.Helper()
+	if _, err := w.Write([]byte(body)); err != nil {
+		t.Fatalf("write response: %v", err)
+	}
+}
+
+func mustEncodeTestJSON(t *testing.T, w http.ResponseWriter, v interface{}) {
+	t.Helper()
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		t.Fatalf("encode response: %v", err)
+	}
+}
+
 func TestBuildUpstreamURL(t *testing.T) {
 	tests := []struct {
 		baseURL string
@@ -44,16 +58,21 @@ func TestAdapterNonStreamSuccess(t *testing.T) {
 		}
 
 		// 验证 body 中 model 被替换
-		body, _ := io.ReadAll(r.Body)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatalf("read request body: %v", err)
+		}
 		var req map[string]interface{}
-		json.Unmarshal(body, &req)
+		if err := json.Unmarshal(body, &req); err != nil {
+			t.Fatalf("unmarshal request body: %v", err)
+		}
 		if req["model"] != "gpt-4o-prod" {
 			t.Errorf("upstream model = %v, want gpt-4o-prod", req["model"])
 		}
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(map[string]interface{}{
+		mustEncodeTestJSON(t, w, map[string]interface{}{
 			"id":      "chatcmpl-123",
 			"object":  "chat.completion",
 			"choices": []interface{}{},
@@ -99,7 +118,7 @@ func TestAdapterRetryAfterOn429(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", "30")
 		w.WriteHeader(http.StatusTooManyRequests)
-		w.Write([]byte(`{"error":{"message":"rate limited"}}`))
+		mustWriteTestResponse(t, w, `{"error":{"message":"rate limited"}}`)
 	}))
 	defer upstream.Close()
 
@@ -139,7 +158,7 @@ func TestAdapterStreamResponse(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		for _, c := range chunks {
-			w.Write([]byte(c))
+			mustWriteTestResponse(t, w, c)
 			if f, ok := w.(http.Flusher); ok {
 				f.Flush()
 			}
@@ -201,7 +220,7 @@ type flushCounter struct {
 	flushCount int
 }
 
-func (fc *flushCounter) Header() http.Header        { return fc.header }
+func (fc *flushCounter) Header() http.Header         { return fc.header }
 func (fc *flushCounter) WriteHeader(code int)        { fc.code = code }
 func (fc *flushCounter) Write(b []byte) (int, error) { return fc.body.Write(b) }
 func (fc *flushCounter) Flush()                      { fc.flushCount++ }
@@ -217,7 +236,7 @@ func TestAdapterStreamFlushesIncrementally(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		for _, c := range chunks {
-			w.Write([]byte(c))
+			mustWriteTestResponse(t, w, c)
 			if f, ok := w.(http.Flusher); ok {
 				f.Flush()
 			}

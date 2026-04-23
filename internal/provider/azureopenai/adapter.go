@@ -41,6 +41,13 @@ func (a *Adapter) Execute(ctx context.Context, dep catalog.Deployment, inv provi
 	// 替换 body 中的 model 为 upstream_model
 	body := replaceModel(inv.Body, dep.UpstreamModel)
 
+	// 非流式请求使用 deployment 级别超时；流式请求不限超时（由客户端断开或上游结束控制）
+	if !inv.Stream && dep.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, dep.Timeout)
+		defer cancel()
+	}
+
 	upstreamURL := BuildUpstreamURL(dep.BaseURL, "chat/completions")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL, bytes.NewReader(body))
 	if err != nil {
@@ -97,6 +104,8 @@ func (a *Adapter) handleStream(resp *http.Response, retryAfter int) (*provider.R
 		Stream:     true,
 		RetryAfter: retryAfter,
 	}
+	// 设置 closer，防止 StreamReader 未被调用时 resp.Body 泄漏
+	result.SetCloser(resp.Body)
 
 	// StreamReader 从 resp.Body 边读边写，每个 SSE 事件后 Flush。
 	// 同时窥探最后一个带 usage 的 chunk，写入 result.Usage。
@@ -120,11 +129,11 @@ func (a *Adapter) handleStream(resp *http.Response, retryAfter int) (*provider.R
 				continue
 			}
 
-			// 窥探 usage
+			// 窥探 usage（快速预检：大多数 delta chunk 不含 usage，跳过 Unmarshal）
 			trimmed := strings.TrimSpace(line)
 			if strings.HasPrefix(trimmed, "data: ") {
 				payload := trimmed[6:]
-				if payload != "[DONE]" {
+				if payload != "[DONE]" && strings.Contains(payload, "\"usage\"") {
 					var chunk struct {
 						Usage *provider.Usage `json:"usage"`
 					}

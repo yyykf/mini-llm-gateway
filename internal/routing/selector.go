@@ -24,7 +24,7 @@ func NewSelector(sessions *session.Store, cooldown *CooldownTracker) *Selector {
 // Select 从候选 deployment 中选择一个目标。
 func (s *Selector) Select(_ context.Context, req SelectRequest, candidates []catalog.Deployment) (*SelectedTarget, error) {
 	// 1. 尝试 sticky session
-	if req.StickyEnabled && req.SessionID != "" {
+	if req.SessionID != "" {
 		if depID, ok := s.sessions.Lookup(req.SessionID, req.ModelAlias); ok {
 			for _, d := range candidates {
 				if d.ID == depID && !s.cooldown.IsCooling(d.ID) && !isExcluded(d.ID, req.ExcludeIDs) {

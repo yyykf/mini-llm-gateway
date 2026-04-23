@@ -2,10 +2,14 @@ package oai
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 )
+
+// ErrBodyTooLarge 表示请求体超过大小限制。
+var ErrBodyTooLarge = errors.New("body too large")
 
 // ParsedRequest 从请求 body 中提取出的关键字段。
 type ParsedRequest struct {
@@ -23,7 +27,7 @@ func ParseRequestBody(r io.Reader, maxSize int64) (*ParsedRequest, error) {
 		return nil, fmt.Errorf("读取请求体: %w", err)
 	}
 	if int64(len(data)) > maxSize {
-		return nil, fmt.Errorf("body_too_large: 请求体超过 %d 字节限制", maxSize)
+		return nil, fmt.Errorf("%w: 请求体超过 %d 字节限制", ErrBodyTooLarge, maxSize)
 	}
 
 	var partial struct {

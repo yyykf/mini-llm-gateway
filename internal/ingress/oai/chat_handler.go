@@ -1,9 +1,9 @@
 package oai
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -18,6 +18,23 @@ import (
 	"github.com/code4j-org/llm-gateway/internal/session"
 	"github.com/code4j-org/llm-gateway/internal/shared/httpx"
 )
+
+// allowedResponseHeaders 是允许透传给客户端的上游响应 header 白名单。
+// 过滤掉 hop-by-hop header 和可能泄漏上游基础设施信息的 header。
+var allowedResponseHeaders = []string{
+	"Content-Type",
+	"X-Request-ID",
+	"Retry-After",
+	"Openai-Model",
+	"Openai-Processing-Ms",
+	"Openai-Version",
+	"X-Ratelimit-Limit-Requests",
+	"X-Ratelimit-Limit-Tokens",
+	"X-Ratelimit-Remaining-Requests",
+	"X-Ratelimit-Remaining-Tokens",
+	"X-Ratelimit-Reset-Requests",
+	"X-Ratelimit-Reset-Tokens",
+}
 
 // ChatHandler 处理 POST /v1/chat/completions。
 type ChatHandler struct {
@@ -68,7 +85,7 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 3. 解析请求体
 	parsed, err := ParseRequestBody(r.Body, h.MaxBodySize)
 	if err != nil {
-		if isBodyTooLarge(err) {
+		if errors.Is(err, ErrBodyTooLarge) {
 			httpx.WriteOAIError(w, http.StatusRequestEntityTooLarge, "body_too_large", err.Error())
 		} else {
 			httpx.WriteOAIError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -109,26 +126,23 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		maxAttempts = 1
 	}
 
+	inv := provider.Invocation{
+		Family:     catalog.EndpointChatCompletions,
+		Header:     r.Header,
+		Body:       parsed.RawBody,
+		Stream:     parsed.Stream,
+		ModelAlias: parsed.Model,
+	}
+
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		target, err := h.Selector.Select(ctx, routing.SelectRequest{
-			ModelAlias:    parsed.Model,
-			Family:        catalog.EndpointChatCompletions,
-			SessionID:     sessionID,
-			StickyEnabled: sessionID != "",
-			SessionTTL:    model.Routing.SessionTTL,
-			ExcludeIDs:    excludeIDs,
+			ModelAlias: parsed.Model,
+			SessionID:  sessionID,
+			ExcludeIDs: excludeIDs,
 		}, deps)
 		if err != nil {
 			httpx.WriteOAIError(w, http.StatusServiceUnavailable, "no_available_deployment", err.Error())
 			return
-		}
-
-		inv := provider.Invocation{
-			Family:     catalog.EndpointChatCompletions,
-			Header:     r.Header,
-			Body:       parsed.RawBody,
-			Stream:     parsed.Stream,
-			ModelAlias: parsed.Model,
 		}
 
 		result, execErr := h.Adapter.Execute(ctx, target.Deployment, inv)
@@ -164,18 +178,16 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 
 			excludeIDs = append(excludeIDs, target.Deployment.ID)
+			result.Close()
 			continue
 		}
 
 		// 成功或不可重试 -> 返回响应
 		h.writeResult(w, r, result, caller, parsed, target, start)
 
-		// 绑定 session
+		// 绑定 session（指标由后台 cleanup loop 通过 Set 统一更新）
 		if sessionID != "" && result.StatusCode == http.StatusOK {
-			isNew := h.Sessions.Bind(sessionID, parsed.Model, target.Deployment.ID, model.Routing.SessionTTL)
-			if isNew && h.Metrics != nil {
-				h.Metrics.SessionsActive.Inc()
-			}
+			h.Sessions.Bind(sessionID, parsed.Model, target.Deployment.ID, model.Routing.SessionTTL)
 		}
 		return
 	}
@@ -195,10 +207,12 @@ func (h *ChatHandler) shouldRetry(statusCode int) bool {
 func (h *ChatHandler) writeResult(w http.ResponseWriter, r *http.Request, result *provider.Result, caller *auth.Caller, parsed *ParsedRequest, target *routing.SelectedTarget, start time.Time) {
 	requestID := observe.GetRequestID(r.Context())
 
-	// 写响应 header
-	for k, vs := range result.Header {
-		for _, v := range vs {
-			w.Header().Add(k, v)
+	// 写响应 header（白名单透传，过滤 hop-by-hop 和内部 header）
+	for _, k := range allowedResponseHeaders {
+		if vs := result.Header.Values(k); len(vs) > 0 {
+			for _, v := range vs {
+				w.Header().Add(k, v)
+			}
 		}
 	}
 
@@ -209,7 +223,7 @@ func (h *ChatHandler) writeResult(w http.ResponseWriter, r *http.Request, result
 		result.StreamReader(w)
 	} else {
 		w.WriteHeader(result.StatusCode)
-		w.Write(result.Body)
+		_, _ = w.Write(result.Body)
 	}
 
 	// 记录指标（放在 stream 之后，确保 usage 已被窥探到）
@@ -234,10 +248,6 @@ func (h *ChatHandler) writeResult(w http.ResponseWriter, r *http.Request, result
 		"status_code", result.StatusCode,
 		"latency_ms", time.Since(start).Milliseconds(),
 	)
-}
-
-func isBodyTooLarge(err error) bool {
-	return err != nil && len(err.Error()) > 0 && bytes.Contains([]byte(err.Error()), []byte("body_too_large"))
 }
 
 // bodyHash 对请求体生成 SHA256 摘要前 16 字节的十六进制字符串，用作 fallback session ID。
