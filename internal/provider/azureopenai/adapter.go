@@ -71,6 +71,11 @@ func (a *Adapter) Execute(ctx context.Context, dep catalog.Deployment, inv provi
 
 	retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
 
+	// SSE 重试边界：仅成功状态进入流式分支。
+	// 非 200（429/5xx）即使是 stream 请求也走 handleNonStream，让 body 完整可读，
+	// 上层重试循环才能基于状态码切换 deployment。
+	// 一旦进入 handleStream 并开始写出，调用方便不能再重试，否则会向客户端发送
+	// 来自不同 deployment 的混合 chunk。
 	if inv.Stream && resp.StatusCode == http.StatusOK {
 		return a.handleStream(resp, retryAfter)
 	}
