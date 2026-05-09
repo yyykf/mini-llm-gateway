@@ -76,7 +76,7 @@ func testConfig(upstreamURL string) *config.Config {
 		},
 		Auth: config.AuthConfig{
 			Keys: []config.KeyConfig{
-				{ID: "app-a", Value: "test-key", AllowModels: []string{"gpt-4o"}},
+				{ID: "app-a", Value: "test-key", AllowModels: []string{"gpt-4o", "text-embedding-ada-002"}},
 			},
 		},
 		Models: []config.ModelConfig{
@@ -86,12 +86,24 @@ func testConfig(upstreamURL string) *config.Config {
 				AllowedDeployments: []string{"dep-1"},
 				Routing:            config.RoutingConfig{Strategy: "weighted_round_robin", StickyHeader: "X-Session-ID", SessionTTL: 30 * time.Minute},
 			},
+			{
+				Alias:              "text-embedding-ada-002",
+				EndpointFamilies:   []string{"embeddings"},
+				AllowedDeployments: []string{"dep-ada"},
+				Routing:            config.RoutingConfig{Strategy: "weighted_round_robin"},
+			},
 		},
 		Deployments: []config.DeploymentConfig{
 			{
 				ID: "dep-1", Provider: "azure_openai",
 				BaseURL: upstreamURL + "/openai/v1/", UpstreamModel: "gpt-4o-prod",
 				APIKey: "sk-test", Weight: 1, Cooldown: 60 * time.Second, Timeout: 10 * time.Second,
+			},
+			{
+				ID: "dep-ada", Provider: "azure_openai",
+				BaseURL: upstreamURL + "/openai/v1/", UpstreamModel: "ada002-prod",
+				APIKey: "sk-test", Weight: 1, Capabilities: []string{"embeddings"},
+				Cooldown: 60 * time.Second, Timeout: 10 * time.Second,
 			},
 		},
 		Observability: config.ObservabilityConfig{
@@ -142,6 +154,73 @@ func TestBuildHandler_ChatCompletions(t *testing.T) {
 	}
 	if resp["id"] != "chatcmpl-123" {
 		t.Errorf("id = %v, want chatcmpl-123", resp["id"])
+	}
+}
+
+func TestBuildHandler_Embeddings(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/embeddings") {
+			t.Errorf("upstream path = %s, want suffix /embeddings", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]interface{}{
+			"object": "list",
+			"data": []interface{}{
+				map[string]interface{}{
+					"object":    "embedding",
+					"index":     0,
+					"embedding": []float64{0.1, 0.2},
+				},
+			},
+			"model": "text-embedding-ada-002",
+			"usage": map[string]int{"prompt_tokens": 2, "total_tokens": 2},
+		}); err != nil {
+			t.Fatalf("encode upstream response: %v", err)
+		}
+	}))
+	defer upstream.Close()
+
+	cfg := testConfig(upstream.URL)
+	handler, _, err := Build(cfg)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	body := `{"model":"text-embedding-ada-002","input":"hello"}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/embeddings", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer test-key")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200. body: %s", w.Code, w.Body.String())
+	}
+
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("parse response: %v", err)
+	}
+	if resp["object"] != "list" {
+		t.Errorf("object = %v, want list", resp["object"])
+	}
+}
+
+func TestBuildHandler_EmbeddingsRouteRegistered(t *testing.T) {
+	// 仅校验 mux 命中 /v1/embeddings 路由（不命中会得到 404，命中会得到 401，因为没带 auth）
+	cfg := testConfig("http://unused")
+	handler, _, err := Build(cfg)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/embeddings", strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+
+	if w.Code == http.StatusNotFound {
+		t.Errorf("status = 404, mux did not register /v1/embeddings")
 	}
 }
 

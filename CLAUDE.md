@@ -5,12 +5,13 @@
 本仓库当前处于 **Phase 1 MVP** 阶段，目标是实现一个基于 Go 的 LLM Gateway，第一阶段只聚焦以下能力：
 
 - OpenAI 兼容的 `POST /v1/chat/completions`
+- OpenAI 兼容的 `POST /v1/embeddings`（无流式、无 sticky session）
 - Azure OpenAI 作为唯一上游 provider
 - Gateway 自有 `Bearer` key 鉴权
 - `ModelAlias -> Deployment` 路由
-- `X-Session-ID` 粘性会话
+- `X-Session-ID` 粘性会话（仅 chat）
 - `429` 冷却与自动切换 deployment 重试
-- SSE 流式透传
+- SSE 流式透传（仅 chat）
 - 基础日志、Prometheus 指标、健康检查
 
 当前阶段**明确不做**：

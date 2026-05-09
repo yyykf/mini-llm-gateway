@@ -111,15 +111,31 @@ func Build(cfg *config.Config) (http.Handler, *Resources, error) {
 		},
 	}
 
+	// 7b. Embeddings handler（不持有 Sessions：embeddings 无对话状态）
+	embeddingsHandler := &oai.EmbeddingsHandler{
+		Validator:   validator,
+		Registry:    registry,
+		Selector:    selector,
+		Adapter:     adapter,
+		Metrics:     metrics,
+		MaxBodySize: maxBody,
+		RetryConfig: oai.RetrySettings{
+			MaxAttempts:   cfg.Retry.MaxAttempts,
+			RetryStatuses: cfg.Retry.RetryStatuses,
+		},
+	}
+
 	// 8. 中间件链
 	requestIDHeader := cfg.Observability.RequestIDHeader
 	if requestIDHeader == "" {
 		requestIDHeader = "X-Request-ID"
 	}
 
-	var handler http.Handler = chatHandler
-	handler = observe.RecoverMiddleware()(handler)
-	handler = observe.RequestIDMiddleware(requestIDHeader)(handler)
+	wrap := func(h http.Handler) http.Handler {
+		h = observe.RecoverMiddleware()(h)
+		h = observe.RequestIDMiddleware(requestIDHeader)(h)
+		return h
+	}
 
 	// 9. 路由
 	mux := http.NewServeMux()
@@ -127,7 +143,8 @@ func Build(cfg *config.Config) (http.Handler, *Resources, error) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
-	mux.Handle("POST /v1/chat/completions", handler)
+	mux.Handle("POST /v1/chat/completions", wrap(chatHandler))
+	mux.Handle("POST /v1/embeddings", wrap(embeddingsHandler))
 
 	if cfg.Observability.MetricsEnabled {
 		metricsPath := cfg.Observability.MetricsPath
@@ -224,4 +241,3 @@ func StartCleanupLoop(ctx context.Context, store *session.Store, metrics *observ
 		}
 	}()
 }
-

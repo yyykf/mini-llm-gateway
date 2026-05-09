@@ -9,7 +9,7 @@ auth:
   keys:
     - id: app-a
       value: "${GW_KEY_APP_A}"
-      allow_models: ["gpt-4o"]
+      allow_models: ["gpt-4o", "text-embedding-ada-002"]
 
 models:
   - alias: gpt-4o
@@ -20,6 +20,14 @@ models:
       sticky_header: "X-Session-ID"
       fallback_to_body_hash: true
       session_ttl: 30m
+
+  # embeddings 模型示例：仅声明 embeddings family，
+  # routing 下的 sticky_header / fallback_to_body_hash / session_ttl 对 embeddings 入口不生效。
+  - alias: text-embedding-ada-002
+    endpoint_families: ["embeddings"]
+    allowed_deployments: ["azure-eastus-ada002"]
+    routing:
+      strategy: weighted_round_robin
 
 deployments:
   - id: azure-eastus-gpt4o
@@ -43,6 +51,19 @@ deployments:
     cooldown: 60s
     max_fails: 5
     timeout: 120s
+
+  # embeddings deployment 示例：base_url 与 chat 同源，
+  # 仅 capabilities 区分（必须包含 "embeddings"）。
+  - id: azure-eastus-ada002
+    provider: azure_openai
+    base_url: "https://eastus.openai.azure.com/openai/v1/"
+    upstream_model: "ada002-prod"
+    api_key: "${AZURE_OPENAI_KEY_EASTUS}"
+    weight: 1
+    capabilities: ["embeddings"]
+    cooldown: 60s
+    max_fails: 5
+    timeout: 30s
 
 observability:
   log_level: info

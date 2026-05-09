@@ -8,6 +8,7 @@ const (
 	EndpointChatCompletions EndpointFamily = "chat_completions"
 	EndpointResponses       EndpointFamily = "responses"
 	EndpointMessages        EndpointFamily = "messages"
+	EndpointEmbeddings      EndpointFamily = "embeddings"
 )
 
 type ProviderKind string

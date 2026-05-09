@@ -25,6 +25,14 @@ func testRegistry() *Registry {
 				Strategy: "weighted_round_robin",
 			},
 		},
+		{
+			Alias:              "text-embedding-ada-002",
+			EndpointFamilies:   []EndpointFamily{EndpointEmbeddings},
+			AllowedDeployments: []string{"dep-ada-east", "dep-ada-west"},
+			Routing: RoutingPolicy{
+				Strategy: "weighted_round_robin",
+			},
+		},
 	}
 	deployments := []Deployment{
 		{
@@ -59,6 +67,28 @@ func testRegistry() *Registry {
 			Capabilities:  []string{"chat_completions"},
 			Cooldown:      30 * time.Second,
 			Timeout:       60 * time.Second,
+		},
+		{
+			ID:            "dep-ada-east",
+			Provider:      ProviderAzureOpenAI,
+			BaseURL:       "https://eastus.openai.azure.com/openai/v1/",
+			UpstreamModel: "ada002-prod",
+			APIKey:        "sk-ada-east",
+			Weight:        1,
+			Capabilities:  []string{"embeddings"},
+			Cooldown:      60 * time.Second,
+			Timeout:       30 * time.Second,
+		},
+		{
+			ID:            "dep-ada-west",
+			Provider:      ProviderAzureOpenAI,
+			BaseURL:       "https://westus.openai.azure.com/openai/v1/",
+			UpstreamModel: "ada002-prod",
+			APIKey:        "sk-ada-west",
+			Weight:        1,
+			Capabilities:  []string{"embeddings"},
+			Cooldown:      60 * time.Second,
+			Timeout:       30 * time.Second,
 		},
 	}
 	return NewRegistry(models, deployments)
@@ -103,5 +133,37 @@ func TestGetDeploymentsPartialNotFound(t *testing.T) {
 	_, err := reg.GetDeployments([]string{"dep-east", "nonexistent"})
 	if err == nil {
 		t.Error("expected error for unknown deployment, got nil")
+	}
+}
+
+func TestGetEmbeddingsModelAndDeployments(t *testing.T) {
+	reg := testRegistry()
+
+	m, err := reg.GetModel("text-embedding-ada-002")
+	if err != nil {
+		t.Fatalf("GetModel: %v", err)
+	}
+	if len(m.EndpointFamilies) != 1 || m.EndpointFamilies[0] != EndpointEmbeddings {
+		t.Errorf("endpoint_families = %v, want [embeddings]", m.EndpointFamilies)
+	}
+
+	deps, err := reg.GetDeployments(m.AllowedDeployments)
+	if err != nil {
+		t.Fatalf("GetDeployments: %v", err)
+	}
+	if len(deps) != 2 {
+		t.Fatalf("len = %d, want 2", len(deps))
+	}
+	for _, d := range deps {
+		hasEmbeddings := false
+		for _, c := range d.Capabilities {
+			if c == "embeddings" {
+				hasEmbeddings = true
+				break
+			}
+		}
+		if !hasEmbeddings {
+			t.Errorf("deployment %q missing embeddings capability", d.ID)
+		}
 	}
 }

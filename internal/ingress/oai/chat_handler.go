@@ -38,12 +38,12 @@ var allowedResponseHeaders = []string{
 
 // ChatHandler 处理 POST /v1/chat/completions。
 type ChatHandler struct {
-	Validator  *auth.KeyValidator
-	Registry   *catalog.Registry
-	Selector   *routing.Selector
-	Sessions   *session.Store
-	Adapter    provider.Adapter
-	Metrics    *observe.Metrics
+	Validator   *auth.KeyValidator
+	Registry    *catalog.Registry
+	Selector    *routing.Selector
+	Sessions    *session.Store
+	Adapter     provider.Adapter
+	Metrics     *observe.Metrics
 	MaxBodySize int64
 	RetryConfig RetrySettings
 }
@@ -68,17 +68,7 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 2. 鉴权
 	caller, err := h.Validator.Validate(ctx, r.Header.Get("Authorization"))
 	if err != nil {
-		var ae *auth.AuthError
-		if auth.AsAuthError(err, &ae) {
-			switch ae.Kind {
-			case auth.ErrUnauthorized:
-				httpx.WriteOAIError(w, http.StatusUnauthorized, "invalid_api_key", ae.Message)
-			case auth.ErrModelForbidden:
-				httpx.WriteOAIError(w, http.StatusForbidden, "model_not_allowed", ae.Message)
-			}
-			return
-		}
-		httpx.WriteOAIError(w, http.StatusUnauthorized, "invalid_api_key", "鉴权失败")
+		writeAuthError(w, err)
 		return
 	}
 
@@ -160,7 +150,7 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// 判断是否需要重试
-		if attempt < maxAttempts && h.shouldRetry(result.StatusCode) {
+		if attempt < maxAttempts && shouldRetry(result.StatusCode, h.RetryConfig.RetryStatuses) {
 			slog.WarnContext(ctx, "上游可重试错误",
 				"request_id", requestID,
 				"deployment", target.Deployment.ID,
@@ -193,15 +183,6 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	httpx.WriteOAIError(w, http.StatusBadGateway, "upstream_error", "所有重试均失败")
-}
-
-func (h *ChatHandler) shouldRetry(statusCode int) bool {
-	for _, s := range h.RetryConfig.RetryStatuses {
-		if s == statusCode {
-			return true
-		}
-	}
-	return false
 }
 
 func (h *ChatHandler) writeResult(w http.ResponseWriter, r *http.Request, result *provider.Result, caller *auth.Caller, parsed *ParsedRequest, target *routing.SelectedTarget, start time.Time) {

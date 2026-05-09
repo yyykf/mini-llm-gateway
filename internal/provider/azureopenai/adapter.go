@@ -36,8 +36,26 @@ func BuildUpstreamURL(baseURL, path string) string {
 	return base + "/" + path
 }
 
+// pathForFamily 把 endpoint family 映射到 Azure 统一 v1 路径。
+func pathForFamily(family catalog.EndpointFamily) (string, error) {
+	switch family {
+	case catalog.EndpointChatCompletions:
+		return "chat/completions", nil
+	case catalog.EndpointEmbeddings:
+		return "embeddings", nil
+	default:
+		return "", fmt.Errorf("azure_openai: 不支持的 endpoint family %q", family)
+	}
+}
+
 // Execute 执行一次上游调用。
 func (a *Adapter) Execute(ctx context.Context, dep catalog.Deployment, inv provider.Invocation) (*provider.Result, error) {
+	// 按 endpoint family 选择上游 path
+	path, err := pathForFamily(inv.Family)
+	if err != nil {
+		return nil, err
+	}
+
 	// 替换 body 中的 model 为 upstream_model
 	body := replaceModel(inv.Body, dep.UpstreamModel)
 
@@ -48,7 +66,7 @@ func (a *Adapter) Execute(ctx context.Context, dep catalog.Deployment, inv provi
 		defer cancel()
 	}
 
-	upstreamURL := BuildUpstreamURL(dep.BaseURL, "chat/completions")
+	upstreamURL := BuildUpstreamURL(dep.BaseURL, path)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("构造上游请求: %w", err)
@@ -181,7 +199,6 @@ func extractUsageFromBody(body []byte) *provider.Usage {
 	}
 	return resp.Usage
 }
-
 
 func parseRetryAfter(value string) int {
 	if value == "" {
