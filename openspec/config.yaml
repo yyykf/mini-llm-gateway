@@ -1,0 +1,59 @@
+schema: spec-driven
+
+context: |
+  This repository is llm-gateway, a Go-based LLM gateway.
+
+  Current Phase 1 scope:
+  - OpenAI-compatible POST /v1/chat/completions ingress
+  - Azure OpenAI as the only upstream provider
+  - Gateway-owned Bearer key authentication
+  - ModelAlias -> Deployment routing
+  - X-Session-ID sticky routing and optional body-hash fallback
+  - cooldown/retry on 429 and retryable upstream failures
+  - SSE streaming passthrough
+  - basic slog logging, Prometheus metrics, and health checks
+
+  Phase 1 explicitly does not include Responses API, Azure-style ingress,
+  Anthropic provider, billing, quotas, database persistence, admin UI, gin, or cobra.
+
+  Source-of-truth guidance:
+  - Repository rules live in CLAUDE.md and AGENTS.md.
+  - Product/requirement source documents live under .project_context/requirements/prd/.
+  - Files under .project_context/requirements/prd/ are read-only unless the user explicitly asks to update them.
+  - OpenSpec changes are developer-side change contracts. When a change is implemented, keep code, specs, design, tasks, and .project_context execution notes aligned.
+  - Keep the implementation simple and close to the existing net/http, package-oriented Go structure.
+
+rules:
+  tasks:
+    - >
+      Organize tasks by spec capability or implementation area using numbered
+      `##` headings.
+    - >
+      Each task MUST be a checkbox in the exact form `- [ ] X.Y Task
+      description`; otherwise the apply phase cannot track it.
+    - >
+      Break tasks into chunks that should fit in one focused session,
+      preferably no more than four hours.
+    - >
+      Include explicit verification tasks for each major implementation group,
+      such as focused unit tests, integration tests, `go test ./...`,
+      `go vet ./...`, or config validation as appropriate.
+    - >
+      Order tasks by dependency. Shared infrastructure, config model changes,
+      and provider/routing primitives must come before dependent ingress or
+      feature tasks.
+    - >
+      Mark parallelizable tasks with a `[P]` prefix, for example
+      `- [ ] [P] 2.1 Add unit tests for routing selector`.
+    - >
+      Mark dependent tasks with a `[Depends: X.Y]` or `[Depends: X.*]` suffix
+      when the dependency is not obvious.
+    - >
+      Group independent specs or modules so they can be implemented in
+      parallel worktrees without overlapping write ownership.
+    - >
+      Keep database or persistence tasks in a separate section if a future
+      change introduces storage; Phase 1 currently has no database.
+    - >
+      Each task should be verifiable: it must be clear what file, behavior, or
+      command proves the task is complete.
