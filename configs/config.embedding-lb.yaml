@@ -1,0 +1,55 @@
+server:
+  listen: ":18080"
+  read_timeout: 30s
+  write_timeout: 300s
+  idle_timeout: 60s
+  shutdown_timeout: 10s
+
+auth:
+  keys:
+    - id: embedding-lb-local
+      value: "${GW_KEY_EMBEDDING_LB}"
+      allow_models: ["embedding-lb-test"]
+
+models:
+  - alias: embedding-lb-test
+    endpoint_families: ["embeddings"]
+    allowed_deployments: ["newapi-emb-18990", "newapi-emb-18991"]
+    routing:
+      strategy: weighted_round_robin
+
+deployments:
+  - id: newapi-emb-18990
+    provider: azure_openai
+    base_url: "http://localhost:18990/v1/"
+    upstream_model: "emb-via-newapi-18990"
+    api_key: "${NEW_API_KEY_18990}"
+    weight: 1
+    capabilities: ["embeddings"]
+    cooldown: 60s
+    max_fails: 5
+    timeout: 30s
+
+  - id: newapi-emb-18991
+    provider: azure_openai
+    base_url: "http://localhost:18991/v1/"
+    upstream_model: "emb-via-newapi-18991"
+    api_key: "${NEW_API_KEY_18991}"
+    weight: 1
+    capabilities: ["embeddings"]
+    cooldown: 60s
+    max_fails: 5
+    timeout: 30s
+
+observability:
+  log_level: info
+  metrics_enabled: true
+  metrics_path: /metrics
+  request_id_header: X-Request-ID
+
+body:
+  max_size: 10MB
+
+retry:
+  max_attempts: 3
+  retry_statuses: [429, 500, 502, 503, 504]
