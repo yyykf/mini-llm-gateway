@@ -37,12 +37,16 @@ var allowedResponseHeaders = []string{
 }
 
 // ChatHandler 处理 POST /v1/chat/completions。
+//
+// Adapters 是按 ProviderKind 分发的 adapter 注册表；handler 每次请求按
+// `target.Deployment.Provider` 查表。装配期 bootstrap 校验所有 deployment 的
+// provider 都已注册，map 缺失对应实现在运行时只作为最后一道防御。
 type ChatHandler struct {
 	Validator   *auth.KeyValidator
 	Registry    *catalog.Registry
 	Selector    *routing.Selector
 	Sessions    *session.Store
-	Adapter     provider.Adapter
+	Adapters    map[catalog.ProviderKind]provider.Adapter
 	Metrics     *observe.Metrics
 	MaxBodySize int64
 	RetryConfig RetrySettings
@@ -90,26 +94,38 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 5. 查找模型和 deployment
+	// 5. 查找模型并校验 endpoint family
 	model, err := h.Registry.GetModel(parsed.Model)
 	if err != nil {
 		httpx.WriteOAIError(w, http.StatusNotFound, "model_not_found", err.Error())
 		return
 	}
+	if !modelSupportsFamily(model, catalog.EndpointChatCompletions) {
+		httpx.WriteOAIError(w, http.StatusNotFound, "model_not_found",
+			fmt.Sprintf("模型 %q 不支持 chat_completions", parsed.Model))
+		return
+	}
 
-	deps, err := h.Registry.GetDeployments(model.AllowedDeployments)
+	// 6. 加载并筛选具备 chat_completions capability 的 deployment
+	allDeps, err := h.Registry.GetDeployments(model.AllowedDeployments)
 	if err != nil {
 		httpx.WriteOAIError(w, http.StatusInternalServerError, "internal_error", err.Error())
 		return
 	}
+	deps := filterByCapability(allDeps, string(catalog.EndpointChatCompletions))
+	if len(deps) == 0 {
+		httpx.WriteOAIError(w, http.StatusServiceUnavailable, "no_available_deployment",
+			fmt.Sprintf("模型 %q 无可用的 chat_completions deployment", parsed.Model))
+		return
+	}
 
-	// 6. 提取 session ID（优先 header，fallback body hash）
+	// 7. 提取 session ID（优先 header，fallback body hash）
 	sessionID := r.Header.Get(model.Routing.StickyHeader)
 	if sessionID == "" && model.Routing.FallbackToBodyHash {
 		sessionID = bodyHash(parsed.RawBody)
 	}
 
-	// 7. 路由选择 + 重试
+	// 8. 路由选择 + 重试
 	var excludeIDs []string
 	maxAttempts := h.RetryConfig.MaxAttempts
 	if maxAttempts <= 0 {
@@ -135,7 +151,19 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		result, execErr := h.Adapter.Execute(ctx, target.Deployment, inv)
+		adapter, ok := h.Adapters[target.Deployment.Provider]
+		if !ok {
+			slog.ErrorContext(ctx, "adapter 缺失",
+				"request_id", requestID,
+				"deployment", target.Deployment.ID,
+				"provider", string(target.Deployment.Provider),
+			)
+			httpx.WriteOAIError(w, http.StatusBadGateway, "upstream_error",
+				fmt.Sprintf("provider %q 未装配", target.Deployment.Provider))
+			return
+		}
+
+		result, execErr := adapter.Execute(ctx, target.Deployment, inv)
 		if execErr != nil {
 			slog.ErrorContext(ctx, "上游调用失败",
 				"request_id", requestID,

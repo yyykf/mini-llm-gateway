@@ -97,7 +97,8 @@ func testConfig(upstreamURL string) *config.Config {
 			{
 				ID: "dep-1", Provider: "azure_openai",
 				BaseURL: upstreamURL + "/openai/v1/", UpstreamModel: "gpt-4o-prod",
-				APIKey: "sk-test", Weight: 1, Cooldown: 60 * time.Second, Timeout: 10 * time.Second,
+				APIKey: "sk-test", Weight: 1, Capabilities: []string{"chat_completions", "streaming"},
+				Cooldown: 60 * time.Second, Timeout: 10 * time.Second,
 			},
 			{
 				ID: "dep-ada", Provider: "azure_openai",
@@ -309,6 +310,237 @@ func TestBuildReturnsResources(t *testing.T) {
 	}
 	if res.Metrics == nil {
 		t.Error("Resources.Metrics is nil")
+	}
+}
+
+// testConfigWithRerank 在 testConfig 基础上加入一个 jina rerank deployment + alias。
+func testConfigWithRerank(chatUpstream, jinaUpstream string) *config.Config {
+	cfg := testConfig(chatUpstream)
+	cfg.Auth.Keys[0].AllowModels = append(cfg.Auth.Keys[0].AllowModels, "jina-reranker-v2")
+	cfg.Models = append(cfg.Models, config.ModelConfig{
+		Alias:              "jina-reranker-v2",
+		EndpointFamilies:   []string{"rerank"},
+		AllowedDeployments: []string{"jina-rerank-default"},
+		Routing:            config.RoutingConfig{Strategy: "weighted_round_robin"},
+	})
+	cfg.Deployments = append(cfg.Deployments, config.DeploymentConfig{
+		ID: "jina-rerank-default", Provider: "jina",
+		BaseURL: jinaUpstream + "/v1/", UpstreamModel: "jina-reranker-v2-base-multilingual",
+		APIKey: "jina-key", Weight: 1, Capabilities: []string{"rerank"},
+		Cooldown: 60 * time.Second, Timeout: 10 * time.Second,
+	})
+	return cfg
+}
+
+func TestBuildHandler_RerankRouteRegistered(t *testing.T) {
+	cfg := testConfigWithRerank("http://unused", "http://unused")
+	handler, _, err := Build(cfg)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	// 未带 auth：命中路由会返回 401，未命中会得 404
+	req := httptest.NewRequest(http.MethodPost, "/v1/rerank", strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+
+	if w.Code == http.StatusNotFound {
+		t.Errorf("status = 404, mux did not register /v1/rerank")
+	}
+}
+
+func TestBuildHandler_Rerank(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/rerank") {
+			t.Errorf("upstream path = %s, want suffix /rerank", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]interface{}{
+			"model": "jina-reranker-v2-base-multilingual",
+			"usage": map[string]int{"total_tokens": 7},
+			"results": []interface{}{
+				map[string]interface{}{"index": 0, "relevance_score": 0.9},
+			},
+		}); err != nil {
+			t.Fatalf("encode upstream response: %v", err)
+		}
+	}))
+	defer upstream.Close()
+
+	cfg := testConfigWithRerank(upstream.URL, upstream.URL)
+	handler, _, err := Build(cfg)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	body := `{"model":"jina-reranker-v2","query":"q","documents":["a","b"]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/rerank", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer test-key")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200. body: %s", w.Code, w.Body.String())
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("parse response: %v", err)
+	}
+	if _, ok := resp["results"]; !ok {
+		t.Error("response missing results")
+	}
+}
+
+func TestBuildHandler_UnknownProviderFailsBuild(t *testing.T) {
+	cfg := testConfig("http://unused")
+	cfg.Models = append(cfg.Models, config.ModelConfig{
+		Alias:              "claude-sonnet",
+		EndpointFamilies:   []string{"chat_completions"},
+		AllowedDeployments: []string{"dep-anthropic"},
+		Routing:            config.RoutingConfig{Strategy: "weighted_round_robin"},
+	})
+	cfg.Deployments = append(cfg.Deployments, config.DeploymentConfig{
+		ID: "dep-anthropic", Provider: "anthropic", // 没有 anthropic adapter
+		BaseURL: "http://unused/v1/", UpstreamModel: "claude-sonnet-4",
+		APIKey: "sk-claude", Weight: 1, Capabilities: []string{"chat_completions"},
+		Cooldown: 60 * time.Second,
+	})
+
+	_, _, err := Build(cfg)
+	if err == nil {
+		t.Fatal("expected Build error for unknown provider, got nil")
+	}
+	if !strings.Contains(err.Error(), "anthropic") {
+		t.Errorf("err = %v, want to contain provider name 'anthropic'", err)
+	}
+	if !strings.Contains(err.Error(), "dep-anthropic") {
+		t.Errorf("err = %v, want to contain deployment id 'dep-anthropic'", err)
+	}
+}
+
+func TestBuildHandler_CrossProviderRouting(t *testing.T) {
+	azureCalls := 0
+	jinaCalls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+			azureCalls++
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"id": "x", "object": "chat.completion",
+				"choices": []interface{}{map[string]interface{}{"message": map[string]string{"role": "assistant", "content": "ok"}}},
+				"usage":   map[string]int{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+			})
+		case strings.HasSuffix(r.URL.Path, "/embeddings"):
+			azureCalls++
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"object": "list",
+				"data":   []interface{}{map[string]interface{}{"object": "embedding", "index": 0, "embedding": []float64{0.1}}},
+				"usage":  map[string]int{"prompt_tokens": 1, "total_tokens": 1},
+			})
+		case strings.HasSuffix(r.URL.Path, "/rerank"):
+			jinaCalls++
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"results": []interface{}{map[string]interface{}{"index": 0, "relevance_score": 0.9}},
+				"usage":   map[string]int{"total_tokens": 4},
+			})
+		default:
+			t.Errorf("unexpected upstream path: %s", r.URL.Path)
+		}
+	}))
+	defer upstream.Close()
+
+	cfg := testConfigWithRerank(upstream.URL, upstream.URL)
+	handler, _, err := Build(cfg)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	// chat
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+		strings.NewReader(`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer test-key")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("chat status = %d. body: %s", w.Code, w.Body.String())
+	}
+
+	// embeddings
+	req = httptest.NewRequest(http.MethodPost, "/v1/embeddings",
+		strings.NewReader(`{"model":"text-embedding-ada-002","input":"hi"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer test-key")
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("embeddings status = %d. body: %s", w.Code, w.Body.String())
+	}
+
+	// rerank
+	req = httptest.NewRequest(http.MethodPost, "/v1/rerank",
+		strings.NewReader(`{"model":"jina-reranker-v2","query":"q","documents":["a"]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer test-key")
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("rerank status = %d. body: %s", w.Code, w.Body.String())
+	}
+
+	if azureCalls != 2 {
+		t.Errorf("azureCalls = %d, want 2 (chat + embeddings)", azureCalls)
+	}
+	if jinaCalls != 1 {
+		t.Errorf("jinaCalls = %d, want 1 (rerank)", jinaCalls)
+	}
+}
+
+func TestBuildHandler_ChatAliasMisroutedToJinaDeploymentReturns503(t *testing.T) {
+	// 错配场景：chat alias 的 allowed_deployments 指向 provider=jina 且 capabilities=rerank
+	// 的 deployment，请求 chat 时必须被 capability 过滤拦掉，503，不能调到 jina adapter。
+	jinaCalled := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		jinaCalled = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	cfg := testConfig(upstream.URL)
+	cfg.Auth.Keys[0].AllowModels = append(cfg.Auth.Keys[0].AllowModels, "broken-chat-alias")
+	cfg.Models = append(cfg.Models, config.ModelConfig{
+		Alias:              "broken-chat-alias",
+		EndpointFamilies:   []string{"chat_completions"},
+		AllowedDeployments: []string{"jina-misrouted"},
+		Routing:            config.RoutingConfig{Strategy: "weighted_round_robin"},
+	})
+	cfg.Deployments = append(cfg.Deployments, config.DeploymentConfig{
+		ID: "jina-misrouted", Provider: "jina",
+		BaseURL: upstream.URL + "/v1/", UpstreamModel: "x",
+		APIKey: "jina-key", Weight: 1, Capabilities: []string{"rerank"},
+		Cooldown: 60 * time.Second,
+	})
+
+	handler, _, err := Build(cfg)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+		strings.NewReader(`{"model":"broken-chat-alias","messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer test-key")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want 503", w.Code)
+	}
+	if jinaCalled {
+		t.Error("jina adapter should not be called for chat misrouting")
 	}
 }
 

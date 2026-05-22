@@ -26,7 +26,7 @@ type EmbeddingsHandler struct {
 	Validator   *auth.KeyValidator
 	Registry    *catalog.Registry
 	Selector    *routing.Selector
-	Adapter     provider.Adapter
+	Adapters    map[catalog.ProviderKind]provider.Adapter
 	Metrics     *observe.Metrics
 	MaxBodySize int64
 	RetryConfig RetrySettings
@@ -118,7 +118,19 @@ func (h *EmbeddingsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		result, execErr := h.Adapter.Execute(ctx, target.Deployment, inv)
+		adapter, ok := h.Adapters[target.Deployment.Provider]
+		if !ok {
+			slog.ErrorContext(ctx, "adapter 缺失",
+				"request_id", requestID,
+				"deployment", target.Deployment.ID,
+				"provider", string(target.Deployment.Provider),
+			)
+			httpx.WriteOAIError(w, http.StatusBadGateway, "upstream_error",
+				fmt.Sprintf("provider %q 未装配", target.Deployment.Provider))
+			return
+		}
+
+		result, execErr := adapter.Execute(ctx, target.Deployment, inv)
 		if execErr != nil {
 			slog.ErrorContext(ctx, "上游调用失败",
 				"request_id", requestID,

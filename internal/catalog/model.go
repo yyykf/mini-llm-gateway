@@ -9,6 +9,7 @@ const (
 	EndpointResponses       EndpointFamily = "responses"
 	EndpointMessages        EndpointFamily = "messages"
 	EndpointEmbeddings      EndpointFamily = "embeddings"
+	EndpointRerank          EndpointFamily = "rerank"
 )
 
 type ProviderKind string
@@ -16,6 +17,7 @@ type ProviderKind string
 const (
 	ProviderAzureOpenAI ProviderKind = "azure_openai"
 	ProviderAnthropic   ProviderKind = "anthropic"
+	ProviderJina        ProviderKind = "jina"
 )
 
 type RoutingPolicy struct {

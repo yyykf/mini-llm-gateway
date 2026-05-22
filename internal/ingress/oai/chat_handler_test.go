@@ -12,6 +12,7 @@ import (
 	"github.com/code4j-org/llm-gateway/internal/auth"
 	"github.com/code4j-org/llm-gateway/internal/catalog"
 	"github.com/code4j-org/llm-gateway/internal/observe"
+	"github.com/code4j-org/llm-gateway/internal/provider"
 	"github.com/code4j-org/llm-gateway/internal/provider/azureopenai"
 	"github.com/code4j-org/llm-gateway/internal/routing"
 	"github.com/code4j-org/llm-gateway/internal/session"
@@ -82,12 +83,14 @@ func setupTestEnv(t *testing.T, upstreamHandler http.HandlerFunc) *testEnv {
 		{
 			ID: "dep-1", Provider: catalog.ProviderAzureOpenAI,
 			BaseURL: upstream.URL + "/openai/v1/", UpstreamModel: "gpt-4o-prod",
-			APIKey: "sk-test", Weight: 1, Cooldown: 60 * time.Second, Timeout: 10 * time.Second,
+			APIKey: "sk-test", Weight: 1, Capabilities: []string{"chat_completions", "streaming"},
+			Cooldown: 60 * time.Second, Timeout: 10 * time.Second,
 		},
 		{
 			ID: "dep-2", Provider: catalog.ProviderAzureOpenAI,
 			BaseURL: upstream.URL + "/openai/v1/", UpstreamModel: "gpt-4o-prod",
-			APIKey: "sk-test", Weight: 1, Cooldown: 60 * time.Second, Timeout: 10 * time.Second,
+			APIKey: "sk-test", Weight: 1, Capabilities: []string{"chat_completions", "streaming"},
+			Cooldown: 60 * time.Second, Timeout: 10 * time.Second,
 		},
 	}
 
@@ -99,11 +102,13 @@ func setupTestEnv(t *testing.T, upstreamHandler http.HandlerFunc) *testEnv {
 	metrics := observe.NewMetrics(prometheus.NewRegistry())
 
 	chatHandler := &ChatHandler{
-		Validator:   validator,
-		Registry:    reg,
-		Selector:    sel,
-		Sessions:    store,
-		Adapter:     adapter,
+		Validator: validator,
+		Registry:  reg,
+		Selector:  sel,
+		Sessions:  store,
+		Adapters: map[catalog.ProviderKind]provider.Adapter{
+			catalog.ProviderAzureOpenAI: adapter,
+		},
 		Metrics:     metrics,
 		MaxBodySize: 10 * 1024 * 1024,
 		RetryConfig: RetrySettings{MaxAttempts: 3, RetryStatuses: []int{429, 500, 502, 503, 504}},
@@ -292,7 +297,7 @@ func TestE2E_BodyTooLarge(t *testing.T) {
 	})
 	reg := catalog.NewRegistry(
 		[]catalog.Model{{Alias: "gpt-4o", EndpointFamilies: []catalog.EndpointFamily{catalog.EndpointChatCompletions}, AllowedDeployments: []string{"dep-1"}, Routing: catalog.RoutingPolicy{Strategy: "weighted_round_robin"}}},
-		[]catalog.Deployment{{ID: "dep-1", Provider: catalog.ProviderAzureOpenAI, BaseURL: upstream.URL + "/openai/v1/", UpstreamModel: "gpt-4o-prod", APIKey: "sk-test", Weight: 1, Cooldown: 60 * time.Second}},
+		[]catalog.Deployment{{ID: "dep-1", Provider: catalog.ProviderAzureOpenAI, BaseURL: upstream.URL + "/openai/v1/", UpstreamModel: "gpt-4o-prod", APIKey: "sk-test", Weight: 1, Capabilities: []string{"chat_completions"}, Cooldown: 60 * time.Second}},
 	)
 	store := session.NewStore()
 	ct := routing.NewCooldownTracker()
@@ -301,7 +306,8 @@ func TestE2E_BodyTooLarge(t *testing.T) {
 
 	h := &ChatHandler{
 		Validator: validator, Registry: reg, Selector: sel, Sessions: store,
-		Adapter: adapter, MaxBodySize: 10, // 只允许 10 字节
+		Adapters:    map[catalog.ProviderKind]provider.Adapter{catalog.ProviderAzureOpenAI: adapter},
+		MaxBodySize: 10, // 只允许 10 字节
 		RetryConfig: RetrySettings{MaxAttempts: 1},
 	}
 	var handler http.Handler = h
@@ -359,7 +365,8 @@ func TestE2E_TransportErrorTriggersCooldown(t *testing.T) {
 		[]catalog.Deployment{{
 			ID: "dep-bad", Provider: catalog.ProviderAzureOpenAI,
 			BaseURL: badUpstream.URL + "/openai/v1/", UpstreamModel: "gpt-4o-prod",
-			APIKey: "sk-test", Weight: 1, Cooldown: 60 * time.Second, Timeout: 1 * time.Second,
+			APIKey: "sk-test", Weight: 1, Capabilities: []string{"chat_completions"},
+			Cooldown: 60 * time.Second, Timeout: 1 * time.Second,
 		}},
 	)
 
@@ -370,7 +377,8 @@ func TestE2E_TransportErrorTriggersCooldown(t *testing.T) {
 
 	h := &ChatHandler{
 		Validator: validator, Registry: reg, Selector: sel, Sessions: store,
-		Adapter: adapter, MaxBodySize: 10 * 1024 * 1024,
+		Adapters:    map[catalog.ProviderKind]provider.Adapter{catalog.ProviderAzureOpenAI: adapter},
+		MaxBodySize: 10 * 1024 * 1024,
 		RetryConfig: RetrySettings{MaxAttempts: 2, RetryStatuses: []int{429, 500, 502, 503, 504}},
 	}
 	var handler http.Handler = h
@@ -574,12 +582,14 @@ func setupTestEnvWithFallbackHash(t *testing.T, upstreamHandler http.HandlerFunc
 		{
 			ID: "dep-1", Provider: catalog.ProviderAzureOpenAI,
 			BaseURL: upstream.URL + "/openai/v1/", UpstreamModel: "dep-1-model",
-			APIKey: "sk-test", Weight: 1, Cooldown: 60 * time.Second, Timeout: 10 * time.Second,
+			APIKey: "sk-test", Weight: 1, Capabilities: []string{"chat_completions"},
+			Cooldown: 60 * time.Second, Timeout: 10 * time.Second,
 		},
 		{
 			ID: "dep-2", Provider: catalog.ProviderAzureOpenAI,
 			BaseURL: upstream.URL + "/openai/v1/", UpstreamModel: "dep-2-model",
-			APIKey: "sk-test", Weight: 1, Cooldown: 60 * time.Second, Timeout: 10 * time.Second,
+			APIKey: "sk-test", Weight: 1, Capabilities: []string{"chat_completions"},
+			Cooldown: 60 * time.Second, Timeout: 10 * time.Second,
 		},
 	}
 
@@ -591,11 +601,13 @@ func setupTestEnvWithFallbackHash(t *testing.T, upstreamHandler http.HandlerFunc
 	metrics := observe.NewMetrics(prometheus.NewRegistry())
 
 	chatHandler := &ChatHandler{
-		Validator:   validator,
-		Registry:    reg,
-		Selector:    sel,
-		Sessions:    store,
-		Adapter:     adapter,
+		Validator: validator,
+		Registry:  reg,
+		Selector:  sel,
+		Sessions:  store,
+		Adapters: map[catalog.ProviderKind]provider.Adapter{
+			catalog.ProviderAzureOpenAI: adapter,
+		},
 		Metrics:     metrics,
 		MaxBodySize: 10 * 1024 * 1024,
 		RetryConfig: RetrySettings{MaxAttempts: 3, RetryStatuses: []int{429, 500, 502, 503, 504}},
@@ -606,6 +618,215 @@ func setupTestEnvWithFallbackHash(t *testing.T, upstreamHandler http.HandlerFunc
 	h = observe.RequestIDMiddleware("X-Request-ID")(h)
 
 	return &testEnv{handler: h, upstream: upstream, metrics: metrics, store: store}
+}
+
+func TestE2E_ChatFamilyMismatch(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("upstream should not be called")
+	}))
+	t.Cleanup(upstream.Close)
+
+	// alias 仅声明 embeddings family，但走到了 chat 入口
+	validator := auth.NewKeyValidator([]auth.Key{
+		{ID: "app-a", Value: "test-key", AllowedModels: map[string]struct{}{"text-embedding-ada-002": {}}},
+	})
+	reg := catalog.NewRegistry(
+		[]catalog.Model{{
+			Alias:              "text-embedding-ada-002",
+			EndpointFamilies:   []catalog.EndpointFamily{catalog.EndpointEmbeddings},
+			AllowedDeployments: []string{"dep-x"},
+			Routing:            catalog.RoutingPolicy{Strategy: "weighted_round_robin"},
+		}},
+		[]catalog.Deployment{{
+			ID: "dep-x", Provider: catalog.ProviderAzureOpenAI,
+			BaseURL: upstream.URL + "/openai/v1/", UpstreamModel: "ada002-prod",
+			APIKey: "sk-test", Weight: 1, Capabilities: []string{"embeddings"},
+			Cooldown: 60 * time.Second,
+		}},
+	)
+	store := session.NewStore()
+	sel := routing.NewSelector(store, routing.NewCooldownTracker())
+	adapter := azureopenai.NewAdapter(&http.Client{Timeout: 5 * time.Second})
+
+	h := &ChatHandler{
+		Validator: validator, Registry: reg, Selector: sel, Sessions: store,
+		Adapters:    map[catalog.ProviderKind]provider.Adapter{catalog.ProviderAzureOpenAI: adapter},
+		MaxBodySize: 10 * 1024 * 1024,
+		RetryConfig: RetrySettings{MaxAttempts: 1},
+	}
+	var handler http.Handler = h
+	handler = observe.RequestIDMiddleware("X-Request-ID")(handler)
+
+	w := doRequest(t, handler,
+		`{"model":"text-embedding-ada-002","messages":[{"role":"user","content":"hi"}]}`,
+		"Bearer test-key", nil)
+	if w.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want 404 model_not_found", w.Code)
+	}
+}
+
+func TestE2E_ChatNoCapableDeployment(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("upstream should not be called")
+	}))
+	t.Cleanup(upstream.Close)
+
+	// alias 声明 chat_completions family，但 allowed_deployments 全部仅含 embeddings capability
+	validator := auth.NewKeyValidator([]auth.Key{
+		{ID: "app-a", Value: "test-key", AllowedModels: map[string]struct{}{"gpt-4o": {}}},
+	})
+	reg := catalog.NewRegistry(
+		[]catalog.Model{{
+			Alias:              "gpt-4o",
+			EndpointFamilies:   []catalog.EndpointFamily{catalog.EndpointChatCompletions},
+			AllowedDeployments: []string{"dep-embeddings-only"},
+			Routing:            catalog.RoutingPolicy{Strategy: "weighted_round_robin"},
+		}},
+		[]catalog.Deployment{{
+			ID: "dep-embeddings-only", Provider: catalog.ProviderAzureOpenAI,
+			BaseURL: upstream.URL + "/openai/v1/", UpstreamModel: "x",
+			APIKey: "sk-test", Weight: 1, Capabilities: []string{"embeddings"},
+			Cooldown: 60 * time.Second,
+		}},
+	)
+	store := session.NewStore()
+	sel := routing.NewSelector(store, routing.NewCooldownTracker())
+	adapter := azureopenai.NewAdapter(&http.Client{Timeout: 5 * time.Second})
+
+	h := &ChatHandler{
+		Validator: validator, Registry: reg, Selector: sel, Sessions: store,
+		Adapters:    map[catalog.ProviderKind]provider.Adapter{catalog.ProviderAzureOpenAI: adapter},
+		MaxBodySize: 10 * 1024 * 1024,
+		RetryConfig: RetrySettings{MaxAttempts: 1},
+	}
+	var handler http.Handler = h
+	handler = observe.RequestIDMiddleware("X-Request-ID")(handler)
+
+	w := doRequest(t, handler,
+		`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`,
+		"Bearer test-key", nil)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want 503", w.Code)
+	}
+}
+
+func TestE2E_ChatCapabilityFilterIgnoresIneligible(t *testing.T) {
+	hits := 0
+	var hitModels []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		body := mustReadRequestBody(t, r)
+		var req map[string]interface{}
+		mustUnmarshalRequestBody(t, body, &req)
+		if m, ok := req["model"].(string); ok {
+			hitModels = append(hitModels, m)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		mustEncodeJSON(t, w, map[string]interface{}{
+			"id": "x", "object": "chat.completion", "choices": []interface{}{},
+			"usage": map[string]int{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+		})
+	}))
+	t.Cleanup(upstream.Close)
+
+	validator := auth.NewKeyValidator([]auth.Key{
+		{ID: "app-a", Value: "test-key", AllowedModels: map[string]struct{}{"gpt-4o": {}}},
+	})
+	reg := catalog.NewRegistry(
+		[]catalog.Model{{
+			Alias:              "gpt-4o",
+			EndpointFamilies:   []catalog.EndpointFamily{catalog.EndpointChatCompletions},
+			AllowedDeployments: []string{"dep-chat-1", "dep-embeddings-only"},
+			Routing:            catalog.RoutingPolicy{Strategy: "weighted_round_robin"},
+		}},
+		[]catalog.Deployment{
+			{
+				ID: "dep-chat-1", Provider: catalog.ProviderAzureOpenAI,
+				BaseURL: upstream.URL + "/openai/v1/", UpstreamModel: "gpt-4o-prod",
+				APIKey: "sk-test", Weight: 1, Capabilities: []string{"chat_completions"},
+				Cooldown: 60 * time.Second,
+			},
+			{
+				ID: "dep-embeddings-only", Provider: catalog.ProviderAzureOpenAI,
+				BaseURL: upstream.URL + "/openai/v1/", UpstreamModel: "should-never-be-used",
+				APIKey: "sk-bad", Weight: 100, Capabilities: []string{"embeddings"},
+				Cooldown: 60 * time.Second,
+			},
+		},
+	)
+	store := session.NewStore()
+	sel := routing.NewSelector(store, routing.NewCooldownTracker())
+	adapter := azureopenai.NewAdapter(&http.Client{Timeout: 5 * time.Second})
+
+	h := &ChatHandler{
+		Validator: validator, Registry: reg, Selector: sel, Sessions: store,
+		Adapters:    map[catalog.ProviderKind]provider.Adapter{catalog.ProviderAzureOpenAI: adapter},
+		MaxBodySize: 10 * 1024 * 1024,
+		RetryConfig: RetrySettings{MaxAttempts: 1},
+	}
+	var handler http.Handler = h
+	handler = observe.RequestIDMiddleware("X-Request-ID")(handler)
+
+	for i := 0; i < 10; i++ {
+		w := doRequest(t, handler,
+			`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`,
+			"Bearer test-key", nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("call %d: status = %d. body: %s", i, w.Code, w.Body.String())
+		}
+	}
+	if hits != 10 {
+		t.Errorf("hits = %d, want 10", hits)
+	}
+	for _, m := range hitModels {
+		if m == "should-never-be-used" {
+			t.Error("capability filter failed: embeddings-only deployment hit by chat handler")
+		}
+	}
+}
+
+func TestE2E_ChatAdapterMapMissReturns502(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("upstream should not be called")
+	}))
+	t.Cleanup(upstream.Close)
+
+	validator := auth.NewKeyValidator([]auth.Key{
+		{ID: "app-a", Value: "test-key", AllowedModels: map[string]struct{}{"gpt-4o": {}}},
+	})
+	reg := catalog.NewRegistry(
+		[]catalog.Model{{
+			Alias:              "gpt-4o",
+			EndpointFamilies:   []catalog.EndpointFamily{catalog.EndpointChatCompletions},
+			AllowedDeployments: []string{"dep-unknown"},
+			Routing:            catalog.RoutingPolicy{Strategy: "weighted_round_robin"},
+		}},
+		[]catalog.Deployment{{
+			ID: "dep-unknown", Provider: catalog.ProviderAnthropic,
+			BaseURL: upstream.URL + "/openai/v1/", UpstreamModel: "x",
+			APIKey: "sk-test", Weight: 1, Capabilities: []string{"chat_completions"},
+			Cooldown: 60 * time.Second,
+		}},
+	)
+	store := session.NewStore()
+	sel := routing.NewSelector(store, routing.NewCooldownTracker())
+
+	h := &ChatHandler{
+		Validator: validator, Registry: reg, Selector: sel, Sessions: store,
+		// Adapters 中没有 anthropic
+		Adapters:    map[catalog.ProviderKind]provider.Adapter{},
+		MaxBodySize: 10 * 1024 * 1024,
+		RetryConfig: RetrySettings{MaxAttempts: 1},
+	}
+	var handler http.Handler = h
+	handler = observe.RequestIDMiddleware("X-Request-ID")(handler)
+
+	w := doRequest(t, handler,
+		`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`,
+		"Bearer test-key", nil)
+	if w.Code != http.StatusBadGateway {
+		t.Errorf("status = %d, want 502", w.Code)
+	}
 }
 
 func TestE2E_RequestIDInResponse(t *testing.T) {

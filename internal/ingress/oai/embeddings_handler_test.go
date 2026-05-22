@@ -12,6 +12,7 @@ import (
 	"github.com/code4j-org/llm-gateway/internal/auth"
 	"github.com/code4j-org/llm-gateway/internal/catalog"
 	"github.com/code4j-org/llm-gateway/internal/observe"
+	"github.com/code4j-org/llm-gateway/internal/provider"
 	"github.com/code4j-org/llm-gateway/internal/provider/azureopenai"
 	"github.com/code4j-org/llm-gateway/internal/routing"
 	"github.com/code4j-org/llm-gateway/internal/session"
@@ -101,10 +102,12 @@ func setupEmbeddingsEnv(t *testing.T, upstream *httptest.Server, opts embeddings
 		maxBody = 10 * 1024 * 1024
 	}
 	h := &EmbeddingsHandler{
-		Validator:   validator,
-		Registry:    reg,
-		Selector:    sel,
-		Adapter:     adapter,
+		Validator: validator,
+		Registry:  reg,
+		Selector:  sel,
+		Adapters: map[catalog.ProviderKind]provider.Adapter{
+			catalog.ProviderAzureOpenAI: adapter,
+		},
 		Metrics:     metrics,
 		MaxBodySize: maxBody,
 		RetryConfig: RetrySettings{MaxAttempts: maxAttempts, RetryStatuses: retryStatuses},
@@ -327,7 +330,7 @@ func TestE2E_EmbeddingsFamilyMismatch(t *testing.T) {
 
 	h := &EmbeddingsHandler{
 		Validator: validator, Registry: reg, Selector: sel,
-		Adapter: adapter, MaxBodySize: 10 * 1024 * 1024,
+		Adapters: map[catalog.ProviderKind]provider.Adapter{catalog.ProviderAzureOpenAI: adapter}, MaxBodySize: 10 * 1024 * 1024,
 		RetryConfig: RetrySettings{MaxAttempts: 1},
 	}
 	var handler http.Handler = h
@@ -372,7 +375,7 @@ func TestE2E_EmbeddingsNoCapableDeployment(t *testing.T) {
 
 	h := &EmbeddingsHandler{
 		Validator: validator, Registry: reg, Selector: sel,
-		Adapter: adapter, MaxBodySize: 10 * 1024 * 1024,
+		Adapters: map[catalog.ProviderKind]provider.Adapter{catalog.ProviderAzureOpenAI: adapter}, MaxBodySize: 10 * 1024 * 1024,
 		RetryConfig: RetrySettings{MaxAttempts: 1},
 	}
 	var handler http.Handler = h
@@ -501,7 +504,7 @@ func TestE2E_EmbeddingsTransportErrorTriggersCooldown(t *testing.T) {
 
 	h := &EmbeddingsHandler{
 		Validator: validator, Registry: reg, Selector: sel,
-		Adapter: adapter, MaxBodySize: 10 * 1024 * 1024,
+		Adapters: map[catalog.ProviderKind]provider.Adapter{catalog.ProviderAzureOpenAI: adapter}, MaxBodySize: 10 * 1024 * 1024,
 		RetryConfig: RetrySettings{MaxAttempts: 2, RetryStatuses: []int{429, 500, 502, 503, 504}},
 	}
 	var handler http.Handler = h

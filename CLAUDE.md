@@ -6,7 +6,8 @@
 
 - OpenAI 兼容的 `POST /v1/chat/completions`
 - OpenAI 兼容的 `POST /v1/embeddings`（无流式、无 sticky session）
-- Azure OpenAI 作为唯一上游 provider
+- Jina-first, Cohere-like 的 `POST /v1/rerank`（无流式、无 sticky session）
+- 上游 provider：Azure OpenAI（chat / embeddings）、Jina（rerank）
 - Gateway 自有 `Bearer` key 鉴权
 - `ModelAlias -> Deployment` 路由
 - `X-Session-ID` 粘性会话（仅 chat）
@@ -191,11 +192,12 @@ Phase 1 对外只实现：
 
 ### 8.2 对上游 provider 契约以什么为准
 
-Phase 1 当前唯一上游是 Azure OpenAI。
+Phase 1 当前上游：chat / embeddings 走 Azure OpenAI，rerank 走 Jina。
 
 因此，上游执行契约的首要依据是：
 
-- Microsoft 官方针对 **Azure OpenAI unified `/openai/v1/`** 的最新文档
+- chat / embeddings：Microsoft 官方针对 **Azure OpenAI unified `/openai/v1/`** 的最新文档
+- rerank：Jina 官方 `/v1/rerank` HTTP API 文档（首发唯一 rerank provider）
 
 当前明确规则：
 

@@ -136,6 +136,60 @@ func TestGetDeploymentsPartialNotFound(t *testing.T) {
 	}
 }
 
+func TestGetRerankModelAndJinaDeployment(t *testing.T) {
+	models := []Model{
+		{
+			Alias:              "jina-reranker-v2",
+			EndpointFamilies:   []EndpointFamily{EndpointRerank},
+			AllowedDeployments: []string{"jina-rerank-default"},
+			Routing:            RoutingPolicy{Strategy: "weighted_round_robin"},
+		},
+	}
+	deployments := []Deployment{
+		{
+			ID:            "jina-rerank-default",
+			Provider:      ProviderJina,
+			BaseURL:       "https://api.jina.ai/v1/",
+			UpstreamModel: "jina-reranker-v2-base-multilingual",
+			APIKey:        "sk-jina",
+			Weight:        1,
+			Capabilities:  []string{"rerank"},
+			Cooldown:      60 * time.Second,
+			Timeout:       30 * time.Second,
+		},
+	}
+	reg := NewRegistry(models, deployments)
+
+	m, err := reg.GetModel("jina-reranker-v2")
+	if err != nil {
+		t.Fatalf("GetModel: %v", err)
+	}
+	if len(m.EndpointFamilies) != 1 || m.EndpointFamilies[0] != EndpointRerank {
+		t.Errorf("endpoint_families = %v, want [rerank]", m.EndpointFamilies)
+	}
+
+	deps, err := reg.GetDeployments(m.AllowedDeployments)
+	if err != nil {
+		t.Fatalf("GetDeployments: %v", err)
+	}
+	if len(deps) != 1 {
+		t.Fatalf("len = %d, want 1", len(deps))
+	}
+	if deps[0].Provider != ProviderJina {
+		t.Errorf("provider = %q, want %q", deps[0].Provider, ProviderJina)
+	}
+	hasRerank := false
+	for _, c := range deps[0].Capabilities {
+		if c == "rerank" {
+			hasRerank = true
+			break
+		}
+	}
+	if !hasRerank {
+		t.Errorf("deployment %q missing rerank capability", deps[0].ID)
+	}
+}
+
 func TestGetEmbeddingsModelAndDeployments(t *testing.T) {
 	reg := testRegistry()
 

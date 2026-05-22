@@ -12,9 +12,12 @@ import (
 	"github.com/code4j-org/llm-gateway/internal/auth"
 	"github.com/code4j-org/llm-gateway/internal/catalog"
 	"github.com/code4j-org/llm-gateway/internal/config"
+	"github.com/code4j-org/llm-gateway/internal/ingress/cohere"
 	"github.com/code4j-org/llm-gateway/internal/ingress/oai"
 	"github.com/code4j-org/llm-gateway/internal/observe"
+	"github.com/code4j-org/llm-gateway/internal/provider"
 	"github.com/code4j-org/llm-gateway/internal/provider/azureopenai"
+	"github.com/code4j-org/llm-gateway/internal/provider/jina"
 	"github.com/code4j-org/llm-gateway/internal/routing"
 	"github.com/code4j-org/llm-gateway/internal/session"
 	"github.com/prometheus/client_golang/prometheus"
@@ -83,8 +86,21 @@ func Build(cfg *config.Config) (http.Handler, *Resources, error) {
 	cooldown := routing.NewCooldownTracker()
 	selector := routing.NewSelector(store, cooldown)
 
-	// 4. Provider adapter（http.Client 不设全局 Timeout，由每次请求的 context 控制）
-	adapter := azureopenai.NewAdapter(&http.Client{})
+	// 4. Provider adapter 注册表（http.Client 不设全局 Timeout，由每次请求的 context 控制）。
+	//    chat / embeddings / rerank 三个 handler 共享同一份 map，按 deployment.Provider 查表。
+	adapters := map[catalog.ProviderKind]provider.Adapter{
+		catalog.ProviderAzureOpenAI: azureopenai.NewAdapter(&http.Client{}),
+		catalog.ProviderJina:        jina.NewAdapter(&http.Client{}),
+	}
+
+	// 启动期校验：所有 deployment 的 provider 必须有对应 adapter 实现。
+	// 把"配置写了未接入 provider"的失败时机从运行时 502 提前到启动失败，
+	// 避免静默降级。错误信息显式包含 provider 名与 deployment ID，方便定位。
+	for _, d := range deployments {
+		if _, ok := adapters[d.Provider]; !ok {
+			return nil, nil, fmt.Errorf("deployment %q 引用了未实现的 provider %q", d.ID, d.Provider)
+		}
+	}
 
 	// 5. Metrics
 	promRegistry := prometheus.NewRegistry()
@@ -102,7 +118,7 @@ func Build(cfg *config.Config) (http.Handler, *Resources, error) {
 		Registry:    registry,
 		Selector:    selector,
 		Sessions:    store,
-		Adapter:     adapter,
+		Adapters:    adapters,
 		Metrics:     metrics,
 		MaxBodySize: maxBody,
 		RetryConfig: oai.RetrySettings{
@@ -116,10 +132,24 @@ func Build(cfg *config.Config) (http.Handler, *Resources, error) {
 		Validator:   validator,
 		Registry:    registry,
 		Selector:    selector,
-		Adapter:     adapter,
+		Adapters:    adapters,
 		Metrics:     metrics,
 		MaxBodySize: maxBody,
 		RetryConfig: oai.RetrySettings{
+			MaxAttempts:   cfg.Retry.MaxAttempts,
+			RetryStatuses: cfg.Retry.RetryStatuses,
+		},
+	}
+
+	// 7c. Rerank handler（cohere ingress 形状；与 embeddings 同模式）
+	rerankHandler := &cohere.RerankHandler{
+		Validator:   validator,
+		Registry:    registry,
+		Selector:    selector,
+		Adapters:    adapters,
+		Metrics:     metrics,
+		MaxBodySize: maxBody,
+		RetryConfig: cohere.RetrySettings{
 			MaxAttempts:   cfg.Retry.MaxAttempts,
 			RetryStatuses: cfg.Retry.RetryStatuses,
 		},
@@ -145,6 +175,7 @@ func Build(cfg *config.Config) (http.Handler, *Resources, error) {
 	})
 	mux.Handle("POST /v1/chat/completions", wrap(chatHandler))
 	mux.Handle("POST /v1/embeddings", wrap(embeddingsHandler))
+	mux.Handle("POST /v1/rerank", wrap(rerankHandler))
 
 	if cfg.Observability.MetricsEnabled {
 		metricsPath := cfg.Observability.MetricsPath

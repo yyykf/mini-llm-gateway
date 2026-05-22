@@ -9,7 +9,7 @@ auth:
   keys:
     - id: app-a
       value: "${GW_KEY_APP_A}"
-      allow_models: ["gpt-4o", "text-embedding-ada-002"]
+      allow_models: ["gpt-4o", "text-embedding-ada-002", "jina-reranker-v2"]
 
 models:
   - alias: gpt-4o
@@ -26,6 +26,15 @@ models:
   - alias: text-embedding-ada-002
     endpoint_families: ["embeddings"]
     allowed_deployments: ["azure-eastus-ada002"]
+    routing:
+      strategy: weighted_round_robin
+
+  # rerank 模型示例：仅声明 rerank family。
+  # 与 embeddings 同理，rerank 入口不读取 sticky_header / fallback_to_body_hash / session_ttl，
+  # 写在这里只会被忽略；为简洁起见，本示例不写这些字段。
+  - alias: jina-reranker-v2
+    endpoint_families: ["rerank"]
+    allowed_deployments: ["jina-rerank-v2-default"]
     routing:
       strategy: weighted_round_robin
 
@@ -61,6 +70,20 @@ deployments:
     api_key: "${AZURE_OPENAI_KEY_EASTUS}"
     weight: 1
     capabilities: ["embeddings"]
+    cooldown: 60s
+    max_fails: 5
+    timeout: 30s
+
+  # rerank deployment 示例：首发唯一 rerank provider 为 jina。
+  # base_url 标准值是 https://api.jina.ai/v1/；adapter 会拼出 .../rerank。
+  # upstream_model 填 Jina 真实 rerank 模型名（与 alias 解耦）。
+  - id: jina-rerank-v2-default
+    provider: jina
+    base_url: "https://api.jina.ai/v1/"
+    upstream_model: "jina-reranker-v2-base-multilingual"
+    api_key: "${JINA_API_KEY}"
+    weight: 1
+    capabilities: ["rerank"]
     cooldown: 60s
     max_fails: 5
     timeout: 30s

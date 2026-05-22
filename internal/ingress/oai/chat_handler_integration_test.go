@@ -15,6 +15,7 @@ import (
 	"github.com/code4j-org/llm-gateway/internal/auth"
 	"github.com/code4j-org/llm-gateway/internal/catalog"
 	"github.com/code4j-org/llm-gateway/internal/observe"
+	"github.com/code4j-org/llm-gateway/internal/provider"
 	"github.com/code4j-org/llm-gateway/internal/provider/azureopenai"
 	"github.com/code4j-org/llm-gateway/internal/routing"
 	"github.com/code4j-org/llm-gateway/internal/session"
@@ -98,6 +99,7 @@ func setupLiveDownstreamHandler(t *testing.T, cfg liveIntegrationConfig) http.Ha
 				UpstreamModel: cfg.model,
 				APIKey:        cfg.apiKey,
 				Weight:        1,
+				Capabilities:  []string{"chat_completions", "streaming"},
 				Cooldown:      30 * time.Second,
 				Timeout:       120 * time.Second,
 			},
@@ -111,11 +113,13 @@ func setupLiveDownstreamHandler(t *testing.T, cfg liveIntegrationConfig) http.Ha
 	metrics := observe.NewMetrics(prometheus.NewRegistry())
 
 	chatHandler := &ChatHandler{
-		Validator:   validator,
-		Registry:    reg,
-		Selector:    selector,
-		Sessions:    store,
-		Adapter:     adapter,
+		Validator: validator,
+		Registry:  reg,
+		Selector:  selector,
+		Sessions:  store,
+		Adapters: map[catalog.ProviderKind]provider.Adapter{
+			catalog.ProviderAzureOpenAI: adapter,
+		},
 		Metrics:     metrics,
 		MaxBodySize: 2 * 1024 * 1024,
 		RetryConfig: RetrySettings{MaxAttempts: 1},
