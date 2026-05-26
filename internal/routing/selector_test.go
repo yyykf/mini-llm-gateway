@@ -36,7 +36,6 @@ func TestSelectorWeightedDistribution(t *testing.T) {
 	for i := 0; i < total; i++ {
 		target, err := sel.Select(context.Background(), SelectRequest{
 			ModelAlias: "gpt-4o",
-		
 		}, deps)
 		if err != nil {
 			t.Fatalf("Select: %v", err)
@@ -97,7 +96,6 @@ func TestSelectorSkipsCoolingDeployment(t *testing.T) {
 
 	target, err := sel.Select(context.Background(), SelectRequest{
 		ModelAlias: "gpt-4o",
-	
 	}, deps)
 	if err != nil {
 		t.Fatalf("Select: %v", err)
@@ -119,7 +117,6 @@ func TestSelectorAllCoolingReturnsError(t *testing.T) {
 
 	_, err := sel.Select(context.Background(), SelectRequest{
 		ModelAlias: "gpt-4o",
-	
 	}, deps)
 	if err == nil {
 		t.Error("expected error when all deployments cooling, got nil")
@@ -186,7 +183,7 @@ func TestSelectorExcludesDeployment(t *testing.T) {
 	// 排除 dep-east（重试场景）
 	target, err := sel.Select(context.Background(), SelectRequest{
 		ModelAlias: "gpt-4o",
-	
+
 		ExcludeIDs: []string{"dep-east"},
 	}, deps)
 	if err != nil {

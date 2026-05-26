@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/yyykf/mini-llm-gateway/internal/auth"
 	"github.com/yyykf/mini-llm-gateway/internal/catalog"
 	"github.com/yyykf/mini-llm-gateway/internal/observe"
@@ -16,8 +18,6 @@ import (
 	"github.com/yyykf/mini-llm-gateway/internal/provider/jina"
 	"github.com/yyykf/mini-llm-gateway/internal/routing"
 	"github.com/yyykf/mini-llm-gateway/internal/session"
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 type rerankTestEnv struct {

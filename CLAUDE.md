@@ -117,13 +117,14 @@ configs/                      # config.example.yaml 与场景示例
 ```bash
 make test    # go test ./...
 make vet     # go vet ./...
+make lint    # golangci-lint run（配置见 .golangci.yml）
 make run     # go run ./cmd/gateway
 make build   # go build -o bin/gateway ./cmd/gateway
 ```
 
-`make lint` 暂不可用：仓库还没有 `.golangci.yml`，待后续补 ruleset 后启用。
+启用的 linter：默认 standard 组（errcheck / gosimple / govet / ineffassign / staticcheck / unused）+ `bodyclose` / `errorlint` / `nilerr` / `unconvert` / `misspell` / `goconst` / `gofmt` / `goimports`。本地与 CI 共用同一份配置。
 
-**CI**（`.github/workflows/ci.yml`）在 push / PR 到 `main` 时执行 `go vet ./...` 与 `go test -race -count=1 ./...`。
+**CI**（`.github/workflows/ci.yml`）在 push / PR 到 `main` 时并行执行 `lint`（golangci-lint）与 `test`（go vet + go test -race -count=1）两个 job。
 
 ### 必须覆盖的场景
 

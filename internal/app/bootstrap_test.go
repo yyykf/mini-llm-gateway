@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/yyykf/mini-llm-gateway/internal/config"
 	"github.com/yyykf/mini-llm-gateway/internal/observe"
 	"github.com/yyykf/mini-llm-gateway/internal/session"
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 func TestHealthzReturns200(t *testing.T) {

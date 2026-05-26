@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/yyykf/mini-llm-gateway/internal/auth"
 	"github.com/yyykf/mini-llm-gateway/internal/catalog"
 	"github.com/yyykf/mini-llm-gateway/internal/config"
@@ -20,8 +22,6 @@ import (
 	"github.com/yyykf/mini-llm-gateway/internal/provider/jina"
 	"github.com/yyykf/mini-llm-gateway/internal/routing"
 	"github.com/yyykf/mini-llm-gateway/internal/session"
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 // Resources 持有 Build 创建的共享资源，供外部启动后台任务使用。

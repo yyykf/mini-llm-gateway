@@ -1,0 +1,56 @@
+# golangci-lint 配置（v1 schema，本地与 CI 共用）
+# 选型原则：默认 standard 组 + 与 HTTP 代理 / error 处理强相关的几个增强 linter。
+# 不开 wsl/funlen/lll/godot/varnamelen 等高噪音 linter，避免代码评审被风格争议淹没。
+
+run:
+  timeout: 5m
+
+linters:
+  disable-all: true
+  enable:
+    # 默认 standard 组
+    - errcheck       # 未检查的 error 返回值
+    - gosimple       # 可简化的代码
+    - govet          # 编译器级可疑代码
+    - ineffassign    # 无效赋值
+    - staticcheck    # 综合静态分析
+    - unused         # 未使用的代码
+
+    # 与本项目强相关的增强 linter
+    - bodyclose      # HTTP response body 是否 close（代理项目至关重要）
+    - errorlint      # 使用 errors.Is / errors.As 而不是 == 比较
+    - nilerr         # 返回 nil 但 err != nil 的反模式
+    - unconvert      # 不必要的类型转换
+    - misspell       # 注释 / 字符串拼写
+    - goconst        # 重复的字符串字面量
+    - gofmt          # 标准格式
+    - goimports      # import 分组与顺序
+
+linters-settings:
+  misspell:
+    locale: US
+
+  goconst:
+    min-len: 3
+    min-occurrences: 3
+    ignore-tests: true
+
+  errcheck:
+    # 这些函数被显式忽略 error 是惯用法，不报
+    exclude-functions:
+      - (net/http.ResponseWriter).Write
+      - (io.Writer).Write
+      - fmt.Fprintf
+      - fmt.Fprintln
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+  exclude-rules:
+    # 测试文件放宽：允许重复字符串、未检查 error
+    - path: _test\.go
+      linters:
+        - goconst
+        - errcheck
+        - bodyclose

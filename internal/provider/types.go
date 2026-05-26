@@ -21,11 +21,11 @@ type Invocation struct {
 type Result struct {
 	StatusCode   int
 	Header       http.Header
-	Body         []byte   // 非流式时为完整 body
-	Stream       bool     // 是否为流式响应
+	Body         []byte                      // 非流式时为完整 body
+	Stream       bool                        // 是否为流式响应
 	StreamReader func(w http.ResponseWriter) // 流式时由调用方传入 writer
 	Usage        *Usage
-	RetryAfter   int // 秒，从 Retry-After header 解析
+	RetryAfter   int       // 秒，从 Retry-After header 解析
 	closer       io.Closer // 持有上游 resp.Body 的引用，用于安全关闭
 }
 
