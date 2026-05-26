@@ -207,27 +207,3 @@ func (h *EmbeddingsHandler) writeResult(w http.ResponseWriter, r *http.Request, 
 		"latency_ms", time.Since(start).Milliseconds(),
 	)
 }
-
-// modelSupportsFamily 校验模型是否声明了指定的 endpoint family。
-func modelSupportsFamily(m *catalog.Model, family catalog.EndpointFamily) bool {
-	for _, f := range m.EndpointFamilies {
-		if f == family {
-			return true
-		}
-	}
-	return false
-}
-
-// filterByCapability 过滤出 capabilities 中声明了 capability 的 deployment。
-func filterByCapability(deps []catalog.Deployment, capability string) []catalog.Deployment {
-	out := make([]catalog.Deployment, 0, len(deps))
-	for _, d := range deps {
-		for _, c := range d.Capabilities {
-			if c == capability {
-				out = append(out, d)
-				break
-			}
-		}
-	}
-	return out
-}
