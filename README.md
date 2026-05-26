@@ -1,5 +1,6 @@
 # mini-llm-gateway
 
+[![Release](https://img.shields.io/github/v/release/yyykf/mini-llm-gateway?sort=semver)](https://github.com/yyykf/mini-llm-gateway/releases/latest)
 [![CI](https://github.com/yyykf/mini-llm-gateway/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yyykf/mini-llm-gateway/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/yyykf/mini-llm-gateway.svg)](https://pkg.go.dev/github.com/yyykf/mini-llm-gateway)
 [![Go Report Card](https://goreportcard.com/badge/github.com/yyykf/mini-llm-gateway)](https://goreportcard.com/report/github.com/yyykf/mini-llm-gateway)
