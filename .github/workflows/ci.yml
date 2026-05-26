@@ -50,3 +50,6 @@ jobs:
         uses: golangci/golangci-lint-action@v6
         with:
           version: v1.64.8
+          # 官方 prebuilt binary 用 go1.24 编译，处理不了 go1.26 代码
+          # 改用 goinstall：用 setup-go 装的 Go 工具链现编译 golangci-lint
+          install-mode: goinstall
