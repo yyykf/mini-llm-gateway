@@ -12,13 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/code4j-org/llm-gateway/internal/auth"
-	"github.com/code4j-org/llm-gateway/internal/catalog"
-	"github.com/code4j-org/llm-gateway/internal/observe"
-	"github.com/code4j-org/llm-gateway/internal/provider"
-	"github.com/code4j-org/llm-gateway/internal/provider/azureopenai"
-	"github.com/code4j-org/llm-gateway/internal/routing"
-	"github.com/code4j-org/llm-gateway/internal/session"
+	"github.com/yyykf/mini-llm-gateway/internal/auth"
+	"github.com/yyykf/mini-llm-gateway/internal/catalog"
+	"github.com/yyykf/mini-llm-gateway/internal/observe"
+	"github.com/yyykf/mini-llm-gateway/internal/provider"
+	"github.com/yyykf/mini-llm-gateway/internal/provider/azureopenai"
+	"github.com/yyykf/mini-llm-gateway/internal/routing"
+	"github.com/yyykf/mini-llm-gateway/internal/session"
 	"github.com/prometheus/client_golang/prometheus"
 )
 

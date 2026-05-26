@@ -3,9 +3,9 @@ package cohere
 import (
 	"net/http"
 
-	"github.com/code4j-org/llm-gateway/internal/auth"
-	"github.com/code4j-org/llm-gateway/internal/catalog"
-	"github.com/code4j-org/llm-gateway/internal/shared/httpx"
+	"github.com/yyykf/mini-llm-gateway/internal/auth"
+	"github.com/yyykf/mini-llm-gateway/internal/catalog"
+	"github.com/yyykf/mini-llm-gateway/internal/shared/httpx"
 )
 
 // allowedResponseHeaders 是允许透传给客户端的上游响应 header 白名单。

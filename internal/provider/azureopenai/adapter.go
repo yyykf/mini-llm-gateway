@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/code4j-org/llm-gateway/internal/catalog"
-	"github.com/code4j-org/llm-gateway/internal/provider"
+	"github.com/yyykf/mini-llm-gateway/internal/catalog"
+	"github.com/yyykf/mini-llm-gateway/internal/provider"
 )
 
 // Adapter 是 Azure OpenAI 的 provider adapter。

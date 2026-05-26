@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/code4j-org/llm-gateway/internal/shared/httpx"
+	"github.com/yyykf/mini-llm-gateway/internal/shared/httpx"
 )
 
 type ctxKey string

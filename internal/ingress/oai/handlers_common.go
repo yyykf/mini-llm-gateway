@@ -3,9 +3,9 @@ package oai
 import (
 	"net/http"
 
-	"github.com/code4j-org/llm-gateway/internal/auth"
-	"github.com/code4j-org/llm-gateway/internal/catalog"
-	"github.com/code4j-org/llm-gateway/internal/shared/httpx"
+	"github.com/yyykf/mini-llm-gateway/internal/auth"
+	"github.com/yyykf/mini-llm-gateway/internal/catalog"
+	"github.com/yyykf/mini-llm-gateway/internal/shared/httpx"
 )
 
 // writeAuthError 把 auth.Validate 返回的错误映射成 OpenAI 兼容的错误响应。

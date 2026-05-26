@@ -1,6 +1,6 @@
 package routing
 
-import "github.com/code4j-org/llm-gateway/internal/catalog"
+import "github.com/yyykf/mini-llm-gateway/internal/catalog"
 
 // SelectRequest 路由选择请求。
 type SelectRequest struct {

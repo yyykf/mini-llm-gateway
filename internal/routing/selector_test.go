@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/code4j-org/llm-gateway/internal/catalog"
-	"github.com/code4j-org/llm-gateway/internal/session"
+	"github.com/yyykf/mini-llm-gateway/internal/catalog"
+	"github.com/yyykf/mini-llm-gateway/internal/session"
 )
 
 func twoDeployments() []catalog.Deployment {

@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/code4j-org/llm-gateway/internal/config"
-	"github.com/code4j-org/llm-gateway/internal/observe"
-	"github.com/code4j-org/llm-gateway/internal/session"
+	"github.com/yyykf/mini-llm-gateway/internal/config"
+	"github.com/yyykf/mini-llm-gateway/internal/observe"
+	"github.com/yyykf/mini-llm-gateway/internal/session"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )

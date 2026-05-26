@@ -5,7 +5,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/code4j-org/llm-gateway/internal/catalog"
+	"github.com/yyykf/mini-llm-gateway/internal/catalog"
 )
 
 // Invocation 描述一次对上游的调用。

@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/code4j-org/llm-gateway/internal/app"
-	"github.com/code4j-org/llm-gateway/internal/config"
+	"github.com/yyykf/mini-llm-gateway/internal/app"
+	"github.com/yyykf/mini-llm-gateway/internal/config"
 )
 
 func main() {

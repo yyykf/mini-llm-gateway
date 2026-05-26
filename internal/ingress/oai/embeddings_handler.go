@@ -8,12 +8,12 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/code4j-org/llm-gateway/internal/auth"
-	"github.com/code4j-org/llm-gateway/internal/catalog"
-	"github.com/code4j-org/llm-gateway/internal/observe"
-	"github.com/code4j-org/llm-gateway/internal/provider"
-	"github.com/code4j-org/llm-gateway/internal/routing"
-	"github.com/code4j-org/llm-gateway/internal/shared/httpx"
+	"github.com/yyykf/mini-llm-gateway/internal/auth"
+	"github.com/yyykf/mini-llm-gateway/internal/catalog"
+	"github.com/yyykf/mini-llm-gateway/internal/observe"
+	"github.com/yyykf/mini-llm-gateway/internal/provider"
+	"github.com/yyykf/mini-llm-gateway/internal/routing"
+	"github.com/yyykf/mini-llm-gateway/internal/shared/httpx"
 )
 
 // EmbeddingsHandler 处理 POST /v1/embeddings。
