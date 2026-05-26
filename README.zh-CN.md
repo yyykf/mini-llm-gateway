@@ -1,9 +1,10 @@
 # mini-llm-gateway
 
 [![CI](https://github.com/yyykf/mini-llm-gateway/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yyykf/mini-llm-gateway/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/yyykf/mini-llm-gateway.svg)](https://pkg.go.dev/github.com/yyykf/mini-llm-gateway)
+[![Go Report Card](https://goreportcard.com/badge/github.com/yyykf/mini-llm-gateway)](https://goreportcard.com/report/github.com/yyykf/mini-llm-gateway)
 [![Go](https://img.shields.io/badge/go-1.26.2-00ADD8?logo=go&logoColor=white)](go.mod)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
-[![Status](https://img.shields.io/badge/status-Phase%201%20MVP-orange.svg)](#%E9%98%B6%E6%AE%B5%E5%AE%9A%E4%BD%8D)
 [![OpenAI Compatible](https://img.shields.io/badge/API-OpenAI%20compatible-412991?logo=openai&logoColor=white)](#api-%E7%A4%BA%E4%BE%8B)
 
 一个用 Go 写的最小可用的 OpenAI 兼容 LLM 网关。Phase 1 在统一入口下代理 **Azure OpenAI**（chat / embeddings）与 **Jina**（rerank），提供 Bearer 鉴权、模型别名、粘性会话、加权路由、自动故障切换与 Prometheus 可观测性。

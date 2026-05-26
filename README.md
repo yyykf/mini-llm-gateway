@@ -1,9 +1,10 @@
 # mini-llm-gateway
 
 [![CI](https://github.com/yyykf/mini-llm-gateway/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yyykf/mini-llm-gateway/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/yyykf/mini-llm-gateway.svg)](https://pkg.go.dev/github.com/yyykf/mini-llm-gateway)
+[![Go Report Card](https://goreportcard.com/badge/github.com/yyykf/mini-llm-gateway)](https://goreportcard.com/report/github.com/yyykf/mini-llm-gateway)
 [![Go](https://img.shields.io/badge/go-1.26.2-00ADD8?logo=go&logoColor=white)](go.mod)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
-[![Status](https://img.shields.io/badge/status-Phase%201%20MVP-orange.svg)](#status)
 [![OpenAI Compatible](https://img.shields.io/badge/API-OpenAI%20compatible-412991?logo=openai&logoColor=white)](#api-examples)
 
 A minimal, OpenAI-compatible LLM gateway in Go. Phase 1 fronts **Azure OpenAI** (chat / embeddings) and **Jina** (rerank) behind a single Bearer-authenticated entry point, with model aliasing, sticky sessions, weighted routing, automatic failover, and Prometheus observability.
