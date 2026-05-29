@@ -8,6 +8,10 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![OpenAI Compatible](https://img.shields.io/badge/API-OpenAI%20compatible-412991?logo=openai&logoColor=white)](#api-examples)
 
+<p align="center">
+  <img src="./docs/assets/mini-llm-gateway-banner.png" alt="mini-llm-gateway architecture banner" width="100%">
+</p>
+
 A minimal, OpenAI-compatible LLM gateway in Go. Phase 1 fronts **Azure OpenAI** (chat / embeddings) and **Jina** (rerank) behind a single Bearer-authenticated entry point, with model aliasing, sticky sessions, weighted routing, automatic failover, and Prometheus observability.
 
 > Standard-library-first. No `gin`, no `cobra`, no surprises.
