@@ -8,6 +8,10 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![OpenAI Compatible](https://img.shields.io/badge/API-OpenAI%20compatible-412991?logo=openai&logoColor=white)](#api-%E7%A4%BA%E4%BE%8B)
 
+<p align="center">
+  <img src="./docs/assets/mini-llm-gateway-banner.png" alt="mini-llm-gateway 架构横幅" width="100%">
+</p>
+
 一个用 Go 写的最小可用的 OpenAI 兼容 LLM 网关。Phase 1 在统一入口下代理 **Azure OpenAI**（chat / embeddings）与 **Jina**（rerank），提供 Bearer 鉴权、模型别名、粘性会话、加权路由、自动故障切换与 Prometheus 可观测性。
 
 > 标准库优先，不引入 `gin`、不引入 `cobra`，没有意外。
